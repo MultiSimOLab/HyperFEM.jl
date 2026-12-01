@@ -229,10 +229,9 @@ engine with any backend.
 function Gridap.CellData.update_state!(model::PhysicalModel, vars...; backend=:lazy)
   state = initialize_state(model)
   (isnothing(state) || state === ()) && return nothing
-  throw(ArgumentError("update_state!: $(nameof(typeof(model))) has internal variables, but no method of it takes " *
-    "the $(length(vars)) positional arguments it received (state included), so the state would not be updated. " *
-    "Check if 'update_state!' has been implemented for $(nameof(typeof(model))) and if the function is being " *
-    "called with the correct number and type of arguments."
+  throw(ArgumentError("update_state!: $(nameof(typeof(model))) has internal variables, but none of its " *
+    "methods matches the arguments it received, so the state would not be updated. If it was called " *
+    "through a composite model (electro-, thermo-mechanical...), check the arguments of that call."
     ))
 end
 

@@ -408,7 +408,6 @@ const STATE_TEST_BACKENDS = Tuple(Symbol.(strip.(split(get(ENV, "HYPERFEM_TEST_B
   A = CellState(m, dΩ)
   @test_throws ArgumentError update_state!(m, A, Fh, Fh⁻)
   @test_throws "GeneralizedMaxwell has internal variables" update_state!(m, A, Fh, Fh⁻)
-  @test_throws "no method of it takes the 3 positional arguments it received" update_state!(m, A, Fh, Fh⁻)
 
   # models without internal variables accept any update and do nothing: no state (`nothing`) or no branches (`()`)
   @test isnothing(initialize_state(nh))
