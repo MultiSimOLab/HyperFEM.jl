@@ -1,4 +1,4 @@
-# Development guide
+# Contributing to HyperFEM
 
 Conventions for everyone who writes code in HyperFEM, people and AI agents alike. Agent-specific instructions are in
 [`AGENTS.md`](AGENTS.md).

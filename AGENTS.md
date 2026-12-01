@@ -1,13 +1,13 @@
 # Instructions for AI agents
 
-Read [`DEVELOPMENT.md`](DEVELOPMENT.md) first: its style, naming, design, docstring, test and PR rules apply to you.
+Read [`CONTRIBUTING.md`](CONTRIBUTING.md) first: its style, naming, design, docstring, test and PR rules apply to you.
 This file adds what only concerns agents.
 
 This file is shared by everyone working on the repository and is read by any agent (`CLAUDE.md` only imports it, for
 Claude Code). Personal preferences (language, level of detail, your own workflow) do not go here: with Claude Code use
 `CLAUDE.local.md` at the repository root, which is git-ignored, or `~/.claude/CLAUDE.md` for all your projects; with
 other agents use their own personal configuration. Personal instructions may adjust how you work with that person, but
-not the rules of this file or of `DEVELOPMENT.md`.
+not the rules of this file or of `CONTRIBUTING.md`.
 
 ## Question before you implement
 
@@ -35,9 +35,9 @@ implemented.
 ## Before opening a PR
 
 - Run the relevant tests and say which ones you ran and whether they passed. If you could not run them, say so.
-- Test as much as you need locally, but commit only tests for critical behaviour (see `DEVELOPMENT.md`). Keep scratch
+- Test as much as you need locally, but commit only tests for critical behaviour (see `CONTRIBUTING.md`). Keep scratch
   tests in `Claude outputs/`, which is git-ignored, and do not add API plumbing tests to `test/`.
-- Review your own diff against `DEVELOPMENT.md`: names, struct design, docstring length, no dead code.
+- Review your own diff against `CONTRIBUTING.md`: names, struct design, docstring length, no dead code.
 - Use the PR template. The description is a few lines, not a report. State what you are unsure about.
 
 ## Common mistakes to avoid
@@ -48,5 +48,5 @@ implemented.
 - A test for every small change. Tests of constructors, getters or error messages bury the tests that matter.
 - Adding methods to `Base` or Gridap functions for types HyperFEM does not own.
 - Accents or diacritics in identifiers (`F̄`, `ẋ`, `ũ`): never allowed.
-- Sub/superscripts in identifiers outside the conventions listed in `DEVELOPMENT.md`. If you need a new one, propose
+- Sub/superscripts in identifiers outside the conventions listed in `CONTRIBUTING.md`. If you need a new one, propose
   the convention instead of using it.
