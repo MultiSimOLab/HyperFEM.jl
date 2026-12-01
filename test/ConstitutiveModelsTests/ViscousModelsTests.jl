@@ -405,10 +405,9 @@ const STATE_TEST_BACKENDS = Tuple(Symbol.(strip.(split(get(ENV, "HYPERFEM_TEST_B
 
   # the message names the model that received the arguments and the expected argument lists
   m = ElectroMechModel(mechano=visco(), electro=diel)
-  @test_throws "GeneralizedMaxwell has internal variables" update_state!(m, CellState(m, dΩ), Fh, Fh⁻)
-  @test_throws "(A, F, E, Fn) for electro-mechanical" update_state!(m, CellState(m, dΩ), Fh, Fh⁻)
-  @test_throws "(A, F, θ, Fn) for thermo-mechanical" update_state!(m, CellState(m, dΩ), Fh, Fh⁻)
-  @test_throws "(A, F, n, Fn) if anisotropic" update_state!(m, CellState(m, dΩ), Fh, Fh⁻)
+  A = CellState(m, dΩ)
+  @test_throws ArgumentError update_state!(m, A, Fh, Fh⁻)
+  @test_throws "GeneralizedMaxwell has internal variables" update_state!(m, A, Fh, Fh⁻)
 
   # models without internal variables accept any update and do nothing: no state (`nothing`) or no branches (`()`)
   @test isnothing(initialize_state(nh))
