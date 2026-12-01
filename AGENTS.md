@@ -31,10 +31,14 @@ implemented.
 - Change only what the task needs. No drive-by refactors, renames or reformatting of unrelated code.
 - If you find a problem outside the scope, report it in one line instead of fixing it.
 - Do not add dependencies without asking.
+- Do not bump the package version in work branches; releases are done by the administrators.
+- Do not push or open a PR unless asked.
 
 ## Before opening a PR
 
 - Run the relevant tests and say which ones you ran and whether they passed. If you could not run them, say so.
+- Never delete, skip or weaken an existing test to make it pass. List in the PR any test you deleted or changed, and
+  why.
 - Test as much as you need locally, but commit only tests for critical behaviour (see `CONTRIBUTING.md`). Keep scratch
   tests in `Claude outputs/`, which is git-ignored, and do not add API plumbing tests to `test/`.
 - Review your own diff against `CONTRIBUTING.md`: names, struct design, docstring length, no dead code.

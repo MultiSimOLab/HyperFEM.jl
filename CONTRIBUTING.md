@@ -73,6 +73,19 @@ so not every test written during development belongs in the repository.
   closely. No long summaries of every file touched; the diff shows that.
 - Breaking changes must be stated explicitly in the description.
 
+## Working with AI agents
+
+Agents follow everything above plus [`AGENTS.md`](AGENTS.md). In short:
+
+- **Push back before implementing**: raise conflicts with the design, ambiguities and better alternatives before
+  writing code.
+- **Stay in scope**: split large features into small PRs, no unrelated refactors, no new dependencies without asking,
+  no version bump in work branches, and no push or PR unless asked.
+- **Tests**: test locally as much as needed, but commit only tests for critical behaviour (no tests of constructors,
+  getters, error messages or API plumbing). Scratch tests go in the git-ignored scratch folder, `Claude outputs/`.
+  Never delete, skip or weaken an existing test to make it pass. The PR says which tests were run and lists any test
+  deleted or changed.
+
 ## Administrators
 
 ### Publishing a new release
