@@ -8,6 +8,8 @@ docs/src/tutorials.md
 **/.DS_Store
 .vscode/
 
+# Personal agent instructions (the shared ones are in AGENTS.md)
+CLAUDE.local.md
 
 # Working material of the Claude sessions (benchmarks, environments, logs)
 Claude outputs/

@@ -1,7 +1,7 @@
 # Development guide
 
 Conventions for everyone who writes code in HyperFEM, people and AI agents alike. Agent-specific instructions are in
-[`CLAUDE.md`](CLAUDE.md).
+[`AGENTS.md`](AGENTS.md).
 
 ## Code style
 
@@ -54,8 +54,16 @@ Conventions for everyone who writes code in HyperFEM, people and AI agents alike
 
 ## Tests
 
-- New features come with tests in the matching folder under `test/`. Bug fixes come with a test that fails without
-  the fix.
+The test suite protects what would silently give wrong results. A suite full of minor tests hides the critical ones,
+so not every test written during development belongs in the repository.
+
+- **Commit tests for critical behaviour**: correctness of constitutive models and their derivatives, convergence of
+  solvers, comparison against reference or analytical solutions, and regressions of bugs that produced wrong results.
+- **Do not commit tests for API plumbing**: constructors, getters, argument forwarding, error messages, printing. If the
+  API breaks it fails loudly and is fixed; such tests only add noise. Run them locally if they help you, then discard
+  them.
+- Prefer extending an existing test over adding a new file. Every new test in a PR should say which critical behaviour
+  it protects.
 - Run the tests locally before opening a PR: `julia --project -e 'using Pkg; Pkg.test()'`.
 
 ## Pull requests
