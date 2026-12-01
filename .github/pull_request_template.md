@@ -1,6 +1,6 @@
-## What and why
+## Summary
 
-<!-- 1-3 lines. The diff shows the details. -->
+<!-- 1-3 lines. What and why. The diff shows the details. -->
 
 ## Review focus
 
@@ -8,4 +8,4 @@
 
 ## Tests
 
-<!-- Which tests were added or run. -->
+<!-- Optional: which tests were added or run. -->
