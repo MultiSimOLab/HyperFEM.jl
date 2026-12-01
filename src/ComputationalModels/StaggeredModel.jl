@@ -440,8 +440,9 @@ struct StaggeredModel{A,B,C,D,E} <: ComputationalModel
         state⁻::Tuple{Vararg{FEFunction,N}}) where N
 
         any(_has_on_converged, CompModels) && @warn "HyperFEM: a model of the StaggeredModel has an `on_converged` " *
-            "hook. It runs after every converged inner step, in every pass, also in the passes of steps rejected " *
-            "afterwards: update the internal variables in `on_step` of `solve!` instead."
+            "hook. It runs after every converged inner step, in every pass (also in steps rejected afterwards), " *
+            "with `xh⁻` the state of the previous pass, not of the previous accepted step: it does not give a " *
+            "correct update of internal variables in a staggered solve."
         x⁺ = map(get_free_dof_values, state⁺)
         x⁻ = map(get_free_dof_values, state⁻)
         xₙ = map(copy, x⁺)                       # last accepted step
@@ -495,8 +496,9 @@ Hooks, all optional (`nothing`: no call):
 - `on_step(τ, Δτ, nsub)`, after every accepted step, with the stage reached, the increment of the next
   step and the passes of the step.
 
-The post-processors and hooks of the inner models (`on_converged` included) run inside every pass, also in the
-passes of a step that is rejected afterwards; output and internal variables per accepted step belong in `on_step`.
+The post-processors and hooks of the inner models run inside every pass, also in the passes of a step that is
+rejected afterwards; output per accepted step belongs in `on_step`. The `on_converged` of an inner model sees the
+state of the previous pass as `xh⁻`, so it cannot update internal variables per accepted step.
 """
 function solve!(m::StaggeredModel;
     stepping=(nsteps=20, nsubsteps=1, maxbisec=15),

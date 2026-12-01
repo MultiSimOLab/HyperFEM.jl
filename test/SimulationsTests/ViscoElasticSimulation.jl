@@ -104,7 +104,8 @@ function visco_elastic_simulation(; wrap=identity, backend=:lazy, driver=:transi
     # step come from the context (QuasiStatic: field(ctx, u) = u, ctx.t = tₙ₊₁)
     res_t(ctx) = (u,v)->residual(cons_model, k, field(ctx, u), v, dΩ, ctx.t, F∘∇(ctx.u⁻)', state_vars...)
     jac_t(ctx) = (u,du,v)->jacobian(cons_model, k, field(ctx, u), δfield(ctx, du), v, dΩ, ctx.t, F∘∇(ctx.u⁻)', state_vars...)
-    comp_model = TransientModel(res_t, jac_t, Uu, Vu, D_bc; scheme=QuasiStatic(), nls, xh=uh, physics=cons_model, on_converged, backend)
+    comp_model = TransientModel(res_t, jac_t, Uu, Vu, D_bc; scheme=QuasiStatic(), nls, xh=uh, physics=cons_model,
+                                on_converged, backend)
     post_model = PostProcessor(comp_model, post -> stress!(uh, get_previous_state(comp_model)); is_vtk=writevtk, filepath=simdir)
     stepping === nothing && (stepping = TimeStepping(; Δt, t_end=Float64(t_end), maxbisec=1))
     solve!(comp_model; stepping, post=post_model, ProjectDirichlet=true)
@@ -114,7 +115,8 @@ function visco_elastic_simulation(; wrap=identity, backend=:lazy, driver=:transi
     Fnh = F∘∇(unh)'
     res_s(Λ) = (u,v)->residual(cons_model, k, u, v, dΩ, t_end * Λ, Fnh, state_vars...)
     jac_s(Λ) = (u,du,v)->jacobian(cons_model, k, u, du, v, dΩ, t_end * Λ, Fnh, state_vars...)
-    comp_model = StaticNonlinearModel(res_s, jac_s, Uu, Vu, D_bc; nls=nls, xh=uh, xh⁻=unh, backend=backend, on_converged)
+    comp_model = StaticNonlinearModel(res_s, jac_s, Uu, Vu, D_bc; nls=nls, xh=uh, xh⁻=unh, backend=backend,
+                                      on_converged)
     post_model = PostProcessor(comp_model, post -> stress!(uh, unh); is_vtk=writevtk, filepath=simdir)
     solve!(comp_model; stepping=(nsteps=Int(t_end/Δt), maxbisec=1), post=post_model, ProjectDirichlet=true)
   end

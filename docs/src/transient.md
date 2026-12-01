@@ -59,8 +59,8 @@ The forms take the context. A viscous solid with internal variables, quasi-stati
 res(ctx) = (u, v)     -> residual(cons_model, k, field(ctx, u), v, dΩ, ctx.t, F∘∇(ctx.u⁻)', A...)
 jac(ctx) = (u, du, v) -> jacobian(cons_model, k, field(ctx, u), δfield(ctx, du), v, dΩ, ctx.t, F∘∇(ctx.u⁻)', A...)
 m = TransientModel(res, jac, Uu, Vu, D_bc; scheme=QuasiStatic(), xh=uh,
-                   physics=cons_model, on_converged=(xh, xh⁻) -> update_state!(cons_model, A, F∘∇(xh)', F∘∇(xh⁻)'; backend),
-                   nls, backend)
+                   physics=cons_model, nls, backend,
+                   on_converged=(xh, xh⁻) -> update_state!(cons_model, A, F∘∇(xh)', F∘∇(xh⁻)'; backend))
 solve!(m; stepping=TimeStepping(; Δt=0.05, t_end=15.0, maxbisec=4), post, ProjectDirichlet=true)
 ```
 

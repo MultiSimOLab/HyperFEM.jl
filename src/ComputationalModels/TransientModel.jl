@@ -537,8 +537,8 @@ Dirichlet projection of the static tangent when `ProjectDirichlet` —, solve, `
 solve bisects the increment (`bisect!`, `on_bisection(t, Δt)`); with `AdaptiveStepping` a step
 whose error estimate exceeds the tolerance is rejected (`reject!`, `on_reject(t, Δt, err)`);
 otherwise the step is accepted: `post(t)` (the state is uₙ₊₁ and the Dirichlet values those of t; the
-velocity and acceleration of the history are still vₙ, aₙ — the commit comes after), `on_converged(xh, xh⁻)`, the commit of the scheme (history,
-velocities and accelerations, Dirichlet values) and `accept!`. Returns whether the step was
+velocity and acceleration of the history are still vₙ, aₙ — the commit comes after), `on_converged(xh, xh⁻)`,
+the commit of the scheme (history, velocities and accelerations, Dirichlet values) and `accept!`. Returns whether the step was
 accepted. On failure or rejection the state, the time, the Dirichlet values and the history are those of
 the last accepted step.
 """

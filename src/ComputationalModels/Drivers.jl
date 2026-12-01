@@ -222,29 +222,14 @@ projection_setup!(c::NewtonCache, x) = numerical_setup!(c, x)
 projection_setup!(c, x) = numerical_setup!(c.ns, c.A)
 
 """
-    StaticNonlinearModel(res, jac, U, V, dirichlet; neumann=nothing, nls, xh, xh⁻, backend=:lazy,
+    StaticNonlinearModel(res, jac, U, V, dirichlet; nls, xh, xh⁻, neumann=nothing, backend=:lazy,
                          injectivity=nothing, energy=nothing, tangent_switch=nothing, on_converged=nothing)
 
-`res(τ)` and `jac(τ)` are functions of the stage parameter τ of the solver. `dirichlet` are the
-`BoundaryConditions` of `U`; `neumann`, if any, the [`NeumannConditions`](@ref) added to the residual by
-the driver at the load of every step. The model owns the Dirichlet applicators of its spaces
-(`get_applicators`: those of `U`, `∆U` and the space of `xh⁻`). `backend` (`:lazy`, `:compiled` or an
-[`AbstractBackend`](@ref)) selects who evaluates and assembles the forms (see `build_operator`);
-`assem_U` is a custom Gridap assembler for the lazy backend only (see `assembler`).
-
-`injectivity` is the measure whose quadrature points must keep `det F > 0` (`dΩ`, or `(dΩ, i)` when
-the displacement is the field `i` of a multi-field space); it gives the injectivity step of
-[`InjectivityLS`](@ref) and the safe load factor of the Dirichlet projection (see
-[`injectivity_step`](@ref)). `energy(τ) = u -> ∫(…)dΩ + …` is the total potential energy of the
-model whose first variation is `res(τ)`: the stored energy of every subdomain (`energy(model, km, u, dΩ)`
-of `WeakForms`) plus the regularisation terms; the driver adds the work of the Neumann loads. It is
-the energy of the Armijo line search (`InjectivityLS(armijo = true)`), for minimisation problems
-only. `tangent_switch` is the `TangentSwitch` shared by the `HessianRegularization` wrappers of the
-models in `jac`, which the hybrid Newton (`HybridTangent`) flips between the consistent and the
-projected tangent. The solver receives the operator of the backend wrapped in a
-[`ModelOperator`](@ref) with these hooks. `on_converged(xh, xh⁻)` is called after every converged step, after
-`post` and before `xh⁻` takes the new state (as in [`TransientModel`](@ref)), typically to update the internal
-variables with `update_state!`; it needs `xh⁻` on a trial space of its own.
+Incremental nonlinear model: `res(Λ)` and `jac(Λ)` are the forms at the stage Λ, `dirichlet` the
+`BoundaryConditions` of `U` and `neumann` the [`NeumannConditions`](@ref) added at the load of every step.
+`backend` (`:lazy`, `:compiled` or an [`AbstractBackend`](@ref)) evaluates and assembles the forms; `injectivity`,
+`energy` and `tangent_switch` are hooks of the Newton solver; `on_converged(xh, xh⁻)` is called after every
+converged step (e.g. `update_state!`). See [The static model](@ref).
 """
 struct StaticNonlinearModel{A,B,C,D,E,F,G,H} <: ComputationalModel
     res::A
@@ -271,6 +256,8 @@ struct StaticNonlinearModel{A,B,C,D,E,F,G,H} <: ComputationalModel
 
         ∆U = TrialFESpace(U, dirbc, 0.0)
         Un = get_fe_space(xh⁻)
+        on_converged === nothing || Un !== U || throw(ArgumentError("HyperFEM: `on_converged` needs `xh⁻` on a " *
+            "trial space of its own: on the space of `xh` it would hold the Dirichlet values of the new step"))
         app_U = dirichlet_applicator(U, dirbc)
         applicators = (app_U, dirichlet_applicator(∆U, dirbc), Un === U ? app_U : dirichlet_applicator(Un, dirbc))
         TrialFESpace!(U, app_U, 0.0)
@@ -278,7 +265,7 @@ struct StaticNonlinearModel{A,B,C,D,E,F,G,H} <: ComputationalModel
         x = get_free_dof_values(xh)
         x⁻ = get_free_dof_values(xh⁻)
         hooks = (injectivity=_injectivity_hook(injectivity), energy=energy, tangent_switch=tangent_switch,
-                 on_converged=_on_converged_hook(on_converged, xh, xh⁻, Un === U))
+                 on_converged=_on_converged_hook(on_converged, xh, xh⁻))
         _res = with_neumann(res(1.0), neumann, 1.0)
         _jac = jac(1.0)
         bk = as_backend(backend)
@@ -300,12 +287,8 @@ _injectivity_hook(inj::Tuple{Measure,Int}) = inj
 _injectivity_hook(inj) = error("HyperFEM: `injectivity` must be a Measure or a tuple (Measure, field index); got $(typeof(inj))")
 
 # The hook of the converged steps with the FE functions of the model (the same objects every step)
-_on_converged_hook(::Nothing, xh, xh⁻, shared_space::Bool) = nothing
-function _on_converged_hook(f, xh, xh⁻, shared_space::Bool)
-    shared_space && throw(ArgumentError("HyperFEM: `on_converged` needs `xh⁻` on a trial space of its own: on the " *
-        "space of `xh` it would hold the Dirichlet values of the new step, not those of the previous one"))
-    (call=f, xh=xh, xh⁻=xh⁻)
-end
+_on_converged_hook(::Nothing, xh, xh⁻) = nothing
+_on_converged_hook(f, xh, xh⁻) = (call=f, xh=xh, xh⁻=xh⁻)
 
 _call_on_converged!(::Nothing) = nothing
 _call_on_converged!(h) = (h.call(h.xh, h.xh⁻); nothing)
