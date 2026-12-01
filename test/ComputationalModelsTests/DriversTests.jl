@@ -97,7 +97,7 @@ HyperFEM.ComputationalModels.nls_message(s::FailFirst, msg) = nothing
   ff = FailFirst(NewtonRaphson(LUSolver(); maxiter=20, atol=1e-12, rtol=1e-12), 1, 0)
   m = StaticNonlinearModel(p.res, p.jac, p.U, p.V, p.bc; nls=ff)
   Λs = Float64[]
-  post = PostProcessor(m, post -> push!(Λs, post.Λ[post.iter]); is_vtk=false, filepath=mktempdir())
+  post = PostProcessor(post -> push!(Λs, get_time(post)), m)
   x, flag = @test_logs (:warn, r"Bisection") match_mode = :any solve!(m; stepping=(nsteps=2, maxbisec=5), ProjectDirichlet=true, post=post)
   @test flag == 1 && Λs ≈ [0.25, 0.5, 0.75, 1.0]
   @test x == xref

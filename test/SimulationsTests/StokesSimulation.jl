@@ -55,19 +55,12 @@ function stokes_simulation(; backend=:lazy, writevtk=false, verbose=false)
   xh = get_state(compmodel)
   # Postprocessor to save results
   function driverpost(post)
-    if writevtk
-      Λ_ = post.iter
-      uh = xh[1]
-      ph = xh[2]
-      pvd = post.cachevtk[3]
-      filePath = post.cachevtk[2]
-      if post.cachevtk[1]
-        pvd[Λ_] = createvtk(Ω, filePath * "/Stokes" * ".vtu", cellfields=["u" => uh, "p" => ph])
-      end
-    end
+    writevtk || return
+    file = joinpath(simdir, "Stokes.vtu")
+    get_pvd(post)[get_time(post)] = createvtk(Ω, file, cellfields=["u" => xh[1], "p" => xh[2]])
   end
 
-  post_model = PostProcessor(compmodel, driverpost; is_vtk=writevtk, filepath=simdir)
+  post_model = PostProcessor(driverpost, compmodel; filepath = writevtk ? simdir : nothing)
 
   @timeit pname begin
     solve!(compmodel; Assembly=false, post=post_model)

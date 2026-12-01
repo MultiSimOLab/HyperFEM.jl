@@ -18,7 +18,7 @@ isdefined(@__MODULE__, :s1_mech_problem) || include("krylov_common.jl")
       live = Int[]
       sizehint!(live, nsteps)
       record(post) = (GC.gc(true); GC.gc(true); push!(live, Base.gc_live_bytes()))
-      _, flag = solve!(m; stepping=(nsteps=nsteps, maxbisec=0), post=PostProcessor(m, record; is_vtk=false, filepath=mktempdir()))
+      _, flag = solve!(m; stepping=(nsteps=nsteps, maxbisec=0), post=PostProcessor(record, m))
       @test flag == 1
       @test length(live) == nsteps
       k = nsteps ÷ 2

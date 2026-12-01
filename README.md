@@ -95,23 +95,12 @@ nls_ = NewtonRaphson(LUSolver(); maxiter=20, atol=1.e-10, rtol=1.e-8, verbose=tr
 # Computational model
 comp_model = StaticNonlinearModel(res, jac, U, V, D_bc; nls=nls_)
 
-# Postprocessor to save results
-function driverpost(post; Ω=Ω, U=U)
-    state = post.comp_model.caches.x
-    Λ_ = post.iter
-
-    xh = FEFunction(U, state)
-    uh = xh[1]
-    φh = xh[2]
-    pvd = post.cachevtk[3]
-    filePath = post.cachevtk[2]
-
-    if post.cachevtk[1]
-        pvd[Λ_] = createvtk(Ω,filePath * "/TIME_$Λ_" * ".vtu",cellfields=["u" => uh, "φ" => φh])
-    end
+# Post-processor: called after every converged step; writes the fields and adds them to <simdir>/Results.pvd
+post_model = PostProcessor(comp_model; filepath=simdir) do post
+    uh, φh = get_state(post)
+    file = joinpath(simdir, "step_$(get_step(post)).vtu")
+    get_pvd(post)[get_time(post)] = createvtk(Ω, file, cellfields=["u" => uh, "φ" => φh])
 end
-
-post_model = PostProcessor(comp_model, driverpost; is_vtk=true, filepath=simdir)
 
 # Solve
 x = solve!(comp_model; stepping=(nsteps=5, maxbisec=5), post=post_model)

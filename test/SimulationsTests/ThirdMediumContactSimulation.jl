@@ -125,13 +125,13 @@ function thirdmedium_contact_simulation(; backend=:lazy, uy_max=0.15, nsteps=15,
   writevtk && setupfolder(simdir)
   Λs, fpiston, fclamp = Float64[], Float64[], Float64[]
   function driverpost(post)
-    Λ = post.Λ[post.iter]
+    Λ = get_time(post)
     push!(Λs, Λ)
     push!(fpiston, -sum(res(Λ)(uh, φpiston)) / fcr)                 # compression > 0
     push!(fclamp, sum(res(Λ)(uh, φclamp)) / fcr)
-    if writevtk && post.iter % vtkevery == 0
-      Gridap.writevtk(Ωsolid, joinpath(simdir, "solid_$(post.iter).vtu"), cellfields=["uh" => uh])
-      Gridap.writevtk(Ωcontact, joinpath(simdir, "thirdmedium_$(post.iter).vtu"), cellfields=["uh" => uh])
+    if writevtk && get_step(post) % vtkevery == 0
+      Gridap.writevtk(Ωsolid, joinpath(simdir, "solid_$(get_step(post)).vtu"), cellfields=["uh" => uh])
+      Gridap.writevtk(Ωcontact, joinpath(simdir, "thirdmedium_$(get_step(post)).vtu"), cellfields=["uh" => uh])
     end
   end
 
@@ -142,7 +142,7 @@ function thirdmedium_contact_simulation(; backend=:lazy, uy_max=0.15, nsteps=15,
   nls        = NewtonRaphson(LUSolver(); maxiter=maxiter, atol=atol, rtol=rtol, verbose=verbose, linesearch=linesearch, tangent=tangent)
   comp_model = StaticNonlinearModel(res, jac, Uu, Vu, D_bc; nls=nls, xh=uh, backend=backend, injectivity=dΩdomain,
                                     energy=armijo ? en : nothing, tangent_switch=switch)
-  post_model = PostProcessor(comp_model, driverpost; is_vtk=false, filepath=simdir)
+  post_model = PostProcessor(driverpost, comp_model)
   stepping = LoadStepping(; nsteps, maxbisec, grow, easy)
   nbisect = Ref(0)
   x, flag = solve!(comp_model; stepping, ProjectDirichlet=ProjectDirichlet, post=post_model, on_bisection=(Λ, ΔΛ) -> nbisect[] += 1)

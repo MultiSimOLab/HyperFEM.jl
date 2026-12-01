@@ -141,6 +141,9 @@ export PostProcessor
 export vtk_save
 export get_pvd
 export reset!
+export get_step
+export get_time
+export get_history
 export interpolate_L2_field
 export L2_projection
 export component_LInf

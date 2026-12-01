@@ -2,71 +2,164 @@ abstract type AbstractPostProcessor end
 get_pvd(::AbstractPostProcessor) = @abstractmethod
 vtk_save(::AbstractPostProcessor) = @abstractmethod
 
+# ---------------------------------------------------------------------------------------------------------------
+# ParaView collection
 
-mutable struct PostProcessor{A,B,C} <:AbstractPostProcessor
-    comp_model::A
-    cache::B
-    cachevtk::C
-    iter::Int64
-    Λ ::Vector{Float64}
+# A `.pvd` collection written again, under a temporary name and then renamed, after every entry: it can be opened while
+# the simulation runs and stays valid if the run is interrupted. `c[t] = file` adds a file written by any means (paths
+# relative to the folder of the collection); `c[t] = vtk` saves a WriteVTK file (what `createvtk` returns) and adds it
+# (of a parallel file, only the `.pvtu`). Several entries at the same time are parts of that time.
+mutable struct PVDCollection
+  path::String
+  times::Vector{Float64}
+  files::Vector{String}
+  parts::Vector{Int}
+  lock::ReentrantLock             # entries may come from the tasks of asynchronous writers
+end
 
-    function PostProcessor() 
-        cachevtk = (false, nothing, nothing)
-        cache = ((x...)->())
-        Λ = Vector{Float64}()
-        A, B, C = typeof(nothing), typeof(cache), typeof(cachevtk)
-        new{A,B,C}(nothing, cache, cachevtk, 0, Λ)
+PVDCollection(path::AbstractString) = PVDCollection(String(path), Float64[], String[], Int[], ReentrantLock())
+
+Base.length(c::PVDCollection) = length(c.times)
+
+function Base.setindex!(c::PVDCollection, file::AbstractString, t::Real)
+  lock(() -> _add!(c, file, t), c.lock)
+  c
+end
+
+function _add!(c::PVDCollection, file, t)
+  tf = Float64(t)
+  rel = relpath(abspath(file), dirname(abspath(c.path)))
+  any(i -> c.times[i] == tf && c.files[i] == rel, eachindex(c.times)) &&
+    throw(ArgumentError("HyperFEM: the collection already has $rel at time $(_fmt(tf)): give each file its own name"))
+  push!(c.parts, count(==(tf), c.times))
+  push!(c.times, tf)
+  push!(c.files, rel)
+  _save(c)
+end
+
+function Base.setindex!(c::PVDCollection, vtk, t::Real)
+  files = WriteVTK.vtk_save(vtk)
+  files isa AbstractString && (files = [files])
+  par = filter(f -> endswith(f, ".pvtu"), files)
+  for f in (isempty(par) ? files : par)
+    c[t] = f
+  end
+  c
+end
+
+_fmt(t::Float64) = isinteger(t) ? string(Int(t)) : string(t)
+_escape(f) = replace(f, "&" => "&amp;", "<" => "&lt;", ">" => "&gt;", "\"" => "&quot;")
+
+function _save(c::PVDCollection)
+  tmp = c.path * ".tmp"
+  open(tmp, "w") do io
+    println(io, "<?xml version=\"1.0\" encoding=\"utf-8\"?>")
+    println(io, "<VTKFile type=\"Collection\" version=\"1.0\" byte_order=\"LittleEndian\">")
+    println(io, "  <Collection>")
+    for (t, part, f) in zip(c.times, c.parts, c.files)
+      println(io, "    <DataSet timestep=\"", _fmt(t), "\" part=\"", part, "\" file=\"", _escape(f), "\"/>")
     end
-
-    function PostProcessor(comp_model,driver;
-        is_vtk=true,
-        filepath=datadir("sims", "Temp"),
-        kwargs...)
-
-        pvd = paraview_collection(filepath * "/Results", append=false)
-        cache = (driver, kwargs)
-        cachevtk = (is_vtk, filepath, pvd)
-        Λ = Vector{Float64}()
-
-        A, B, C = typeof(comp_model), typeof(cache), typeof(cachevtk)
-        new{A,B,C}(comp_model, cache, cachevtk, 0,Λ)
-    end
-
-
-end
-get_pvd(p::PostProcessor{<:Any,<:Any,<:Any}) = p.cachevtk[3]
-function vtk_save(p::PostProcessor{<:Any,<:Any,<:Any}) 
-    if p.cachevtk[1]
-        WriteVTK.vtk_save(get_pvd(p))
-    end
+    println(io, "  </Collection>")
+    println(io, "</VTKFile>")
+  end
+  mv(tmp, c.path; force=true)
+  c
 end
 
-function reset!(obj::PostProcessor)  
-    obj.iter=0 
-    obj.Λ = Vector{Float64}()
-    is_vtk,filepath,pvd= obj.cachevtk
-    isnothing(pvd) ? pvd =nothing : pvd = paraview_collection(filepath * "/Results", append=false)
-    obj.cachevtk = (is_vtk, filepath, pvd)
+# ---------------------------------------------------------------------------------------------------------------
+# Post-processor
+
+"""
+    PostProcessor(f, model; filepath=nothing, name="Results")
+    PostProcessor()
+
+Calls `f(post)` after every converged step of `solve!(model; post)`; a `NamedTuple` returned by `f` is recorded
+(see [`get_history`](@ref)). With `filepath`, `get_pvd(post)` is the ParaView collection `<filepath>/<name>.pvd`,
+written again after every entry. `get_state`, `get_step` and `get_time` give the state, the number and the stage
+(or time) of the step; `post.Λ` holds the stages of the steps. `PostProcessor()` does nothing.
+"""
+struct PostProcessor{M,F} <: AbstractPostProcessor
+  model::M
+  callback::F
+  filepath::Union{Nothing,String}
+  name::String
+  pvd::Base.RefValue{Union{Nothing,PVDCollection}}
+  Λ::Vector{Float64}
+  records::Vector{Tuple{Int,NamedTuple}}         # (step, value returned by the callback)
 end
 
-function (obj::PostProcessor{<:Nothing,<:Any,<:Any})(Λ) end
+_new_post(model, f, filepath, name) = PostProcessor(model, f, filepath, String(name),
+  Ref{Union{Nothing,PVDCollection}}(nothing), Float64[], Tuple{Int,NamedTuple}[])
 
-function (obj::PostProcessor{<:StaticNonlinearModel,<:Any,<:Any})(Λ)
-    obj.iter +=1
-    push!(obj.Λ, Λ)
-    obj.cache[1](obj, obj.cache[2]...)
+PostProcessor() = _new_post(nothing, Returns(nothing), nothing, "Results")
+
+PostProcessor(f, model::ComputationalModel; filepath::Union{Nothing,AbstractString}=nothing,
+              name::AbstractString="Results") =
+  _new_post(model, f, filepath === nothing ? nothing : String(filepath), name)
+
+(::PostProcessor{Nothing})(Λ) = nothing
+
+function (p::PostProcessor)(Λ)
+  push!(p.Λ, Λ)
+  _record!(p, p.callback(p))
+  nothing
 end
 
-function (obj::PostProcessor{<:StaticLinearModel,<:Any,<:Any})(Λ)
-    obj.iter +=1
-    push!(obj.Λ, Λ)
-    obj.cache[1](obj, obj.cache[2]...)
+_record!(p::PostProcessor, r::NamedTuple) = (push!(p.records, (get_step(p), r)); nothing)
+_record!(p::PostProcessor, r) = nothing
+
+"""
+    reset!(post::PostProcessor)
+
+Empties the stages and the records of `post` and starts its collection again (called by `solve!`).
+"""
+function reset!(p::PostProcessor)
+  empty!(p.Λ)
+  empty!(p.records)
+  if p.filepath !== nothing
+    mkpath(p.filepath)
+    p.pvd[] = _save(PVDCollection(joinpath(p.filepath, p.name * ".pvd")))
+  end
+  p
 end
 
-function (obj::PostProcessor{<:TransientModel,<:Any,<:Any})(t)
-    obj.iter +=1
-    push!(obj.Λ, t)
-    obj.cache[1](obj, obj.cache[2]...)
+"""
+    get_pvd(post::PostProcessor)
+
+The ParaView collection of `post` (with `filepath`): `get_pvd(post)[t] = createvtk(…)` writes a file and adds it at
+time `t`.
+"""
+function get_pvd(p::PostProcessor)
+  p.pvd[] === nothing && throw(ArgumentError("HyperFEM: the post-processor has no collection " *
+    "(it needs `filepath`, and it is started by `solve!`)"))
+  p.pvd[]
+end
+
+"`vtk_save(post)`: nothing to do, the collection of `post` is written after every entry (called by `solve!`)."
+vtk_save(::PostProcessor) = nothing
+
+get_state(p::PostProcessor) = get_state(p.model)
+
+"Number of the current step of the post-processor (1 at the first converged step)."
+get_step(p::PostProcessor) = length(p.Λ)
+
+"Stage Λ (or time t) of the current step of the post-processor."
+get_time(p::PostProcessor) = p.Λ[end]
+
+"""
+    get_history(post::PostProcessor) -> NamedTuple
+
+The values returned by the callback as columns, with the step and the stage (or time) of each one:
+`(; step, time, λx, σΓ)` for a callback that returns `(; λx, σΓ)`.
+"""
+function get_history(p::PostProcessor)
+  steps = Int[first(r) for r in p.records]
+  base = (; step=steps, time=p.Λ[steps])
+  isempty(p.records) && return base
+  ks = keys(last(first(p.records)))
+  all(r -> keys(last(r)) == ks, p.records) ||
+    throw(ArgumentError("HyperFEM: the callback of the post-processor returned NamedTuples with different keys"))
+  merge(base, NamedTuple{ks}(map(k -> [last(r)[k] for r in p.records], ks)))
 end
 
 function _get_cell_field_type(f::CellField, dΩ::Measure)
@@ -83,15 +176,10 @@ end
 """
     interpolate_L2_field(x, dΩ, [Ω₂], [T]; [order=1])
 
-Interpolate an L2 field of order n-1 into an H1 field of order n.
-The field `x` is first projected onto a discontinuous space of order `order-1` defined
-over the triangulation of the measure `dΩ`, and then interpolated into a continuous
-space of order `order`.
-The type of the field is inferred from the cell field `x` and the measure `dΩ`.
-The `order` should match the order of the space from which `x` is derived, e.g. the
-order of `uh` if `x` is a function of `∇(uh)`. By default, `order=1`.
-Optionally, a destination triangulation `Ω₂` can be specified, being different
-from the underlying triangulation of `dΩ`.
+Projects `x` onto a discontinuous space of order `order-1` over the triangulation of `dΩ` and interpolates the result
+into a continuous space of order `order` (over `Ω₂` if given); the type `T` is inferred from `x`. At a node shared by
+several cells the value is that of one of them (the last visited), not an average: for fields that jump between
+elements use [`L2_projection`](@ref) onto a continuous space; for scalar metrics integrate `x` directly.
 """
 function interpolate_L2_field(x, dΩ::Measure, Ω₂::Triangulation=_get_triangulation(dΩ), T::Type=_get_cell_field_type(x, dΩ); order::Int=1)
   order ≥ 1 || throw(ArgumentError("The order must be greater or equal than 1. Got $order"))
