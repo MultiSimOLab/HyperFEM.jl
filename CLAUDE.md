@@ -38,4 +38,6 @@ implemented.
 - Behaviour selected through keyword arguments and `if/elseif` chains. Use a type per variant and dispatch.
 - Docstrings longer than 10 lines. Move detail to `docs/src`.
 - Adding methods to `Base` or Gridap functions for types HyperFEM does not own.
-- Accented or combining-mark characters in identifiers (`F̄`, `Ψ̇`, `x̂`).
+- Accents or diacritics in identifiers (`F̄`, `ẋ`, `ũ`): never allowed.
+- Sub/superscripts in identifiers outside the conventions listed in `DEVELOPMENT.md`. If you need a new one, propose
+  the convention instead of using it.

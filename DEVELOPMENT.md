@@ -18,10 +18,17 @@ Conventions for everyone who writes code in HyperFEM, people and AI agents alike
 - Types in `CamelCase`, functions and variables in `snake_case`, constants in `UPPER_CASE`.
 - Greek letters are welcome for established physical symbols (`λ`, `μ`, `Ψ`, `θ`, `Λ`), matching the formulas in the
   docs.
-- **No accents or combining marks in identifiers**: avoid `F̄`, `Ψ̇`, `x̂`, `ũ`, `á`, `ñ`. They render differently
-  across editors, terminals and fonts, and some are visually indistinguishable from other characters. Write `Fbar`,
-  `Ψdot`, `xhat`, `utilde` instead.
-- Avoid Unicode subscripts and superscripts (`ℋ₀`, `xh⁻`) in new names: use `ℋ0`, `xh_prev`.
+- **No accents or diacritics in identifiers, without exception**: no `F̄`, `ẋ`, `ũ`, `Ĥ`, `á`, `ñ`, whether
+  precomposed or combining. They render differently across editors, terminals and fonts, and some are visually
+  indistinguishable from other characters. Write `Fbar`, `xdot`, `utilde`, `Hhat` instead.
+- **Unicode subscripts and superscripts only under an allowed convention.** Adding a new kind of sub/superscript
+  requires adding its convention to the list below first. Conventions may be removed in the future.
+
+### Allowed sub/superscript conventions
+
+1. **Tensor algebra operators**: index sub/superscripts that define the operation, e.g. `⊗ᵢₖʲˡ`, `×ᵢ⁴`, `δᵢⱼ`.
+2. **Load/time step state**: `⁻` for the state at the start of the step and `⁺` for the state at its end, e.g.
+   `uh⁻`, `uh⁺`, `t⁻`.
 
 ## Design
 
