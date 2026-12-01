@@ -189,7 +189,7 @@ end
 
 """
     TransientModel(res, jac, U, V, dirichlet; scheme, mass=nothing, damping=nothing, mass_update=:constant,
-                   mass_lumping=false, tangent_update=:iteration, physics=nothing, internal=nothing,
+                   mass_lumping=false, tangent_update=:iteration, physics=nothing, on_converged=nothing,
                    history=nothing, xh, vh=nothing, initial_acceleration=:zero, nls, backend=:lazy,
                    neumann=nothing, injectivity=nothing, energy=nothing, tangent_switch=nothing,
                    kinetic=nothing, stage_energy=nothing)
@@ -213,7 +213,7 @@ unknown with a tangent that depends on the history — assembled once per attemp
 zero guess, no Newton), `:Δt` (linear with a tangent that depends on Δt only — assembled and factorised
 only when Δt changes). Explicit stages use `:Δt` (the mass alone).
 
-`physics` receives `update_time_step!(physics, Δt)` before every attempt; `internal(xh, xh⁻)` is called
+`physics` receives `update_time_step!(physics, Δt)` before every attempt; `on_converged(xh, xh⁻)` is called
 when a step is accepted, with the new state and the state of the previous step, after `post` (the
 post-processing sees the internal variables the residual of the step was evaluated with); `history`
 is a user object available as `ctx.history` and committed with `commit!(history, ctx, xh)` when defined.
@@ -244,7 +244,7 @@ struct TransientModel{R,J,S<:TimeScheme,SP,D,N,AP,H<:StageHistory,C,HK,MF,PH,IN,
     mass_lumping::Bool
     tangent_update::Symbol
     physics::PH
-    internal::IN
+    on_converged::IN
     history::UH
     initial_acceleration::Symbol
     velocity_given::Bool                  # `vh` was given: its Dirichlet values are the initial Dirichlet velocity
@@ -253,12 +253,17 @@ struct TransientModel{R,J,S<:TimeScheme,SP,D,N,AP,H<:StageHistory,C,HK,MF,PH,IN,
         scheme::TimeScheme,
         mass=nothing, damping=nothing, mass_update::Symbol=:constant, mass_lumping::Bool=false,
         tangent_update::Symbol=:iteration,
-        physics=nothing, internal=nothing, history=nothing,
+        physics=nothing, on_converged=nothing, internal=nothing, history=nothing,
         xh::FEFunction=FEFunction(U, zero_free_values(U)), vh=nothing, initial_acceleration::Symbol=:zero,
         nls::NonlinearSolver=NewtonRaphson(LUSolver(); maxiter=10, rtol=1.e-8, verbose=0),
         backend=:lazy, assem_U=nothing, neumann=nothing, injectivity=nothing, energy=nothing, tangent_switch=nothing,
         kinetic=nothing, stage_energy=nothing)
 
+        if internal !== nothing
+            Base.depwarn("`TransientModel(…; internal)` is deprecated, use `on_converged` instead.", :TransientModel)
+            on_converged === nothing || throw(ArgumentError("HyperFEM: give `on_converged` only (`internal` is its deprecated name)"))
+            on_converged = internal
+        end
         mass_update in (:constant, :step) || error("HyperFEM: mass_update must be :constant or :step (got :$mass_update)")
         tangent_update in (:iteration, :step, :Δt) || error("HyperFEM: tangent_update must be :iteration, :step or :Δt (got :$tangent_update)")
         initial_acceleration in (:zero, :solve) || error("HyperFEM: initial_acceleration must be :zero or :solve (got :$initial_acceleration)")
@@ -319,9 +324,9 @@ struct TransientModel{R,J,S<:TimeScheme,SP,D,N,AP,H<:StageHistory,C,HK,MF,PH,IN,
         caches = TransientStepCache(nls, nls_cache, x, y, assem, bk, stepop, opM, opC, EnergyLog(x, hist.gd))
 
         new{typeof(res),typeof(jac),typeof(scheme),typeof(spaces),typeof(dirbc),typeof(neumann),typeof(applicators),
-            typeof(hist),typeof(caches),typeof(hooks),typeof(mass),typeof(physics),typeof(internal),typeof(history)}(
+            typeof(hist),typeof(caches),typeof(hooks),typeof(mass),typeof(physics),typeof(on_converged),typeof(history)}(
             res, jac, scheme, spaces, dirbc, neumann, applicators, hist, caches, hooks, mass, damping, mass_update,
-            mass_lumping, tangent_update, physics, internal, history, initial_acceleration, vh !== nothing)
+            mass_lumping, tangent_update, physics, on_converged, history, initial_acceleration, vh !== nothing)
     end
 end
 
@@ -532,7 +537,7 @@ Dirichlet projection of the static tangent when `ProjectDirichlet` —, solve, `
 solve bisects the increment (`bisect!`, `on_bisection(t, Δt)`); with `AdaptiveStepping` a step
 whose error estimate exceeds the tolerance is rejected (`reject!`, `on_reject(t, Δt, err)`);
 otherwise the step is accepted: `post(t)` (the state is uₙ₊₁ and the Dirichlet values those of t; the
-velocity and acceleration of the history are still vₙ, aₙ — the commit comes after), `internal(xh, xh⁻)`, the commit of the scheme (history,
+velocity and acceleration of the history are still vₙ, aₙ — the commit comes after), `on_converged(xh, xh⁻)`, the commit of the scheme (history,
 velocities and accelerations, Dirichlet values) and `accept!`. Returns whether the step was
 accepted. On failure or rejection the state, the time, the Dirichlet values and the history are those of
 the last accepted step.
@@ -598,7 +603,7 @@ function step!(m::TransientModel, st::TimeStep, stepping::TimeControl;
         _dcopy!(_dirichlet_values(U), h.gd)
         en.tracked && _work_increment!(en, m, tn, t)
         post(t)
-        m.internal === nothing || m.internal(FEFunction(U, x), h.un)
+        m.on_converged === nothing || m.on_converged(FEFunction(U, x), h.un)
         commit!(s, h, x, Δt)
         m.history === nothing || commit!(m.history, x, h)
         en.tracked && _energies!(en, m, t)
@@ -989,3 +994,5 @@ function _initial_acceleration!(m::TransientModel, t0::Float64, Δt::Float64, lo
     end
     nothing
 end
+
+_has_on_converged(m::TransientModel) = m.on_converged !== nothing

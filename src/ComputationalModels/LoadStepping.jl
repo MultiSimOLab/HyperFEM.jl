@@ -70,7 +70,7 @@ One attempt of the incremental loop: the next increment of `st` from the last co
 (`presolver(Λ, ΔΛ)` is called first with the stage of the last converged increment and the increment to
 try; then the Dirichlet projection when `ProjectDirichlet`, which may cut the increment by its safe load
 factor), the Newton solve at the target stage and, on convergence, the update of `st` and of the model
-(`post` is called at the new stage; the increment grows according to `stepping`); on failure the state,
+(`post` is called at the new stage, then `on_converged` of the model; the increment grows according to `stepping`); on failure the state,
 the stage and the Dirichlet values of the trial space return to the last converged increment, the increment
 is bisected and `on_bisection(Λ, ΔΛ)` is called with that stage and the halved increment. Returns whether
 the attempt converged. The hooks are `nothing` (no call) or functions of `(Λ, ΔΛ)`.
@@ -118,6 +118,7 @@ function step!(m::StaticNonlinearModel, st::LoadStep, stepping::LoadStepping;
         st.nsteps += 1
         st.nbisect = 0
         post(Λ)
+        _call_on_converged!(m.hooks.on_converged)
         x⁻ .= x
         ∆Λ = ∆Λnext
     else

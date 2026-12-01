@@ -439,6 +439,9 @@ struct StaggeredModel{A,B,C,D,E} <: ComputationalModel
         state⁺::Tuple{Vararg{FEFunction,N}},
         state⁻::Tuple{Vararg{FEFunction,N}}) where N
 
+        any(_has_on_converged, CompModels) && @warn "HyperFEM: a model of the StaggeredModel has an `on_converged` " *
+            "hook. It runs after every converged inner step, in every pass, also in the passes of steps rejected " *
+            "afterwards: update the internal variables in `on_step` of `solve!` instead."
         x⁺ = map(get_free_dof_values, state⁺)
         x⁻ = map(get_free_dof_values, state⁻)
         xₙ = map(copy, x⁺)                       # last accepted step
@@ -451,6 +454,9 @@ struct StaggeredModel{A,B,C,D,E} <: ComputationalModel
         return new{A,B,C,D,E}(CompModels, state⁺, state⁻, caches, apps⁻, StaggeredLog())
     end
 end
+
+_has_on_converged(m::StaticNonlinearModel) = m.hooks.on_converged !== nothing
+_has_on_converged(::ComputationalModel) = false
 
 "Log of the last `solve!` of a staggered model (a [`StaggeredLog`](@ref))."
 get_log(m::StaggeredModel) = m.log
@@ -489,8 +495,8 @@ Hooks, all optional (`nothing`: no call):
 - `on_step(τ, Δτ, nsub)`, after every accepted step, with the stage reached, the increment of the next
   step and the passes of the step.
 
-The post-processors and hooks of the inner models run inside every pass, also in the passes of a step
-that is rejected afterwards; output per accepted step belongs in `on_step`.
+The post-processors and hooks of the inner models (`on_converged` included) run inside every pass, also in the
+passes of a step that is rejected afterwards; output and internal variables per accepted step belong in `on_step`.
 """
 function solve!(m::StaggeredModel;
     stepping=(nsteps=20, nsubsteps=1, maxbisec=15),

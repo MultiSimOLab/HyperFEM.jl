@@ -223,7 +223,7 @@ projection_setup!(c, x) = numerical_setup!(c.ns, c.A)
 
 """
     StaticNonlinearModel(res, jac, U, V, dirichlet; neumann=nothing, nls, xh, xh⁻, backend=:lazy,
-                         injectivity=nothing, energy=nothing, tangent_switch=nothing)
+                         injectivity=nothing, energy=nothing, tangent_switch=nothing, on_converged=nothing)
 
 `res(τ)` and `jac(τ)` are functions of the stage parameter τ of the solver. `dirichlet` are the
 `BoundaryConditions` of `U`; `neumann`, if any, the [`NeumannConditions`](@ref) added to the residual by
@@ -242,7 +242,9 @@ the energy of the Armijo line search (`InjectivityLS(armijo = true)`), for minim
 only. `tangent_switch` is the `TangentSwitch` shared by the `HessianRegularization` wrappers of the
 models in `jac`, which the hybrid Newton (`HybridTangent`) flips between the consistent and the
 projected tangent. The solver receives the operator of the backend wrapped in a
-[`ModelOperator`](@ref) with these hooks.
+[`ModelOperator`](@ref) with these hooks. `on_converged(xh, xh⁻)` is called after every converged step, after
+`post` and before `xh⁻` takes the new state (as in [`TransientModel`](@ref)), typically to update the internal
+variables with `update_state!`; it needs `xh⁻` on a trial space of its own.
 """
 struct StaticNonlinearModel{A,B,C,D,E,F,G,H} <: ComputationalModel
     res::A
@@ -264,7 +266,8 @@ struct StaticNonlinearModel{A,B,C,D,E,F,G,H} <: ComputationalModel
         backend=:lazy,
         injectivity=nothing,
         energy=nothing,
-        tangent_switch=nothing)
+        tangent_switch=nothing,
+        on_converged=nothing)
 
         ∆U = TrialFESpace(U, dirbc, 0.0)
         Un = get_fe_space(xh⁻)
@@ -274,7 +277,8 @@ struct StaticNonlinearModel{A,B,C,D,E,F,G,H} <: ComputationalModel
         spaces = (U, V, ∆U, Un)
         x = get_free_dof_values(xh)
         x⁻ = get_free_dof_values(xh⁻)
-        hooks = (injectivity=_injectivity_hook(injectivity), energy=energy, tangent_switch=tangent_switch)
+        hooks = (injectivity=_injectivity_hook(injectivity), energy=energy, tangent_switch=tangent_switch,
+                 on_converged=_on_converged_hook(on_converged, xh, xh⁻, Un === U))
         _res = with_neumann(res(1.0), neumann, 1.0)
         _jac = jac(1.0)
         bk = as_backend(backend)
@@ -294,6 +298,17 @@ _injectivity_hook(::Nothing) = nothing
 _injectivity_hook(dΩ::Measure) = (dΩ, nothing)
 _injectivity_hook(inj::Tuple{Measure,Int}) = inj
 _injectivity_hook(inj) = error("HyperFEM: `injectivity` must be a Measure or a tuple (Measure, field index); got $(typeof(inj))")
+
+# The hook of the converged steps with the FE functions of the model (the same objects every step)
+_on_converged_hook(::Nothing, xh, xh⁻, shared_space::Bool) = nothing
+function _on_converged_hook(f, xh, xh⁻, shared_space::Bool)
+    shared_space && throw(ArgumentError("HyperFEM: `on_converged` needs `xh⁻` on a trial space of its own: on the " *
+        "space of `xh` it would hold the Dirichlet values of the new step, not those of the previous one"))
+    (call=f, xh=xh, xh⁻=xh⁻)
+end
+
+_call_on_converged!(::Nothing) = nothing
+_call_on_converged!(h) = (h.call(h.xh, h.xh⁻); nothing)
 
 _field(uh, ::Nothing) = uh
 _field(uh, i::Int) = uh[i]
