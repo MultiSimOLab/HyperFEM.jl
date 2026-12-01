@@ -36,12 +36,13 @@ type-stable and allocates.
 
 | Operator | Name               | Contracted indices                                             |
 |:--------:|:-------------------|:---------------------------------------------------------------|
-| `a ⊗ b` | outer product      | none                                                           |
+| `a ⊗ b`  | outer product      | none                                                           |
 | `a ⋅ b`  | single contraction | the last index of `a` with the first index of `b`              |
 | `a ⋅² b` | double contraction | the last two indices of `a` with the first two indices of `b`  |
-| `a ⊙ b` | full contraction   | all the indices of two tensors of the same order               |
+| `a ⊙ b`  | full contraction   | all the indices of two tensors of the same order               |
 | `a × b`  | cross product (3D) | the last two indices of `a` with the first two indices of `b`  |
-| `a'`     | transpose          | `A'[i,j] = A[j,i]`, `W'[i,j,k] = W[k,i,j]`                     |
+| `a'`     | transpose          | `A'[i,j] = A[j,i]`                                             |
+| `W'ᵏⁱʲ`  | cyclic transpose   | `W'ᵏⁱʲ[i,j,k] = W[k,i,j]`; its inverse is `W'ʲᵏⁱ`              |
 | `H'ᵏˡⁱʲ` | major transpose    | `H'ᵏˡⁱʲ[i,j,k,l] = H[k,l,i,j]`                                 |
 | `a * b`  | same as `a ⋅ b`    | second-order tensors only, to be removed                       |
 
@@ -110,7 +111,7 @@ keep their order, so a 9×9 matrix and the corresponding fourth-order tensor hol
 | `contraction_IJK_KLP`            | `⋅`              | `Σ Wᵢⱼₘ Wₘₖₗ`                   |
 | `contraction_IJK_KL`             | `⋅`              | `Σ Wᵢⱼₘ Aₘₖ`                    |
 | `⊙₁₂₃₄²⁴`, `contraction_IJKL_JL` | removed          | (unused, see the fixes below)   |
-| `transpose_IJK_KIJ`              | `W'`             | `Wₖᵢⱼ`                          |
+| `transpose_IJK_KIJ`              | `W'ᵏⁱʲ`          | `Wₖᵢⱼ`                          |
 | `H * G` (fourth-order)           | `H ⋅² G`         | `Σ Hᵢⱼₘₙ Gₘₙₖₗ`                 |
 
 `×ᵢ⁴`, `IIsym` and `push_forward_C_to_F` keep their names. `cof`, `logreg`, `∂log∂J` and `∂∂log∂JJ`
