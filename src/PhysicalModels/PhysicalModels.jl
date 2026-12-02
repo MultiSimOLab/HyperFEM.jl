@@ -1,6 +1,5 @@
 module PhysicalModels
 
-using ..Backends
 using Gridap
 using Gridap.CellData
 using Gridap.Helpers
@@ -90,7 +89,7 @@ export Dissipation
 
 export CellState      # reexport from Gridap
 export update_state!  # reexport form Gridap
-export initialize_state
+export initial_state
 export return_mapping
 export update_time_step!
 
@@ -177,73 +176,69 @@ include("ThermoElectroMechanicalModels.jl")
 Base.broadcastable(m::PhysicalModel) = Ref(m) # Allows to use the @. syntax for passing a single constitutive model into a vectorized function
 
 """
-    CellState(model, dΩ; backend = :lazy)
+    CellState(model, dΩ)
+    CellState(model, A0, dΩ)
 
-Initialize the state variables for the given constitutive model and discretization.
-The constitutive model passed to the function will determine the type of the state variables,
-e.g., a vector, tensor, tuple of state variables...
-
-`backend = :compiled` (HyperFEMKernels loaded) stores them as `KernelState`s (dense `np × ncells`
-matrices) and their updates with [`update_state!`](@ref) run with the engine's kernels.
+State variables of `model` at the points of `dΩ`, with the value [`initial_state`](@ref)`(model)` or `A0`,
+an initially prestretched, prestressed or relaxed configuration of the same type (for several viscous branches,
+a tuple with one value per branch, or one value for all of them).
 """
-function Gridap.CellData.CellState(::PhysicalModel, args...; backend=:lazy)
+Gridap.CellData.CellState(model::PhysicalModel, points) = CellState(model, initial_state(model), points)
+Gridap.CellData.CellState(model::PhysicalModel, A0, points) = build_state(CellState, model, A0, points)
+
+"""
+    build_state(storage, model, A0, points)
+
+State variables of `model` with the initial value `A0`, stored by `storage` (`CellState`, `KernelState`).
+"""
+function build_state(storage::Type{S}, model::PhysicalModel, A0, points) where {S}
+  default = initial_state(model)
+  A = _per_branch(default, A0)
+  typeof(A) === typeof(default) || throw(ArgumentError("$(nameof(typeof(model))): the initial state must be " *
+    "a $(typeof(default)), the type returned by initial_state, but a $(typeof(A0)) was given"))
+  _build_state(storage, A, points)
+end
+_per_branch(default, A0) = A0
+_per_branch(default::Tuple, A0::Tuple) = A0
+_per_branch(default::Tuple, A0) = map(_ -> A0, default)     # one value for every branch
+_build_state(storage::Type{S}, A0, points) where {S} = storage(A0, points)
+# one state per branch; a recursion (not a closure over `storage`) keeps the type of the tuple concrete
+_build_state(storage::Type{S}, A0::Tuple, points) where {S} =
+  (_build_state(storage, first(A0), points), _build_state(storage, Base.tail(A0), points)...)
+_build_state(storage::Type{S}, ::Tuple{}, points) where {S} = ()
+_build_state(storage::Type{S}, ::Nothing, points) where {S} = nothing
+
+
+"""
+    initial_state(model)
+
+State variables of `model` at a Gauss point in the reference configuration, as a number or a tensor
+(a tuple of them for several viscous branches), or `nothing`. It fixes the type of the states built by
+[`CellState`](@ref) and of the initial values they accept.
+"""
+function initial_state(::PhysicalModel)
   return nothing
 end
 
-"""
-    new_state(v, points, backend)
-
-State variable with the value `v` at every point of `points` (a `Measure` or `CellPoint`), in the
-storage of `backend` (a symbol or an `AbstractBackend`): Gridap's `CellState` (`LazyBackend`) or the
-one provided by an extension (`CompiledBackend` by HyperFEMKernels).
-"""
-new_state(v, points, backend) = _new_state(as_backend(backend), v, points)
-_new_state(::LazyBackend, v, points) = CellState(v, points)
-_new_state(b::AbstractBackend, v, points) = Backends.not_available(b, "the state variables")
-
-
-"""
-    initialize_state(model)
-
-Define the state variable at a Gauss point. Unlike the function [`CellState`](@ref), the returned
-state variable is represented by a number or a tensor.
-"""
-function initialize_state(::PhysicalModel)
-  return nothing
-end
+Base.@deprecate initialize_state(model) initial_state(model)
 
 
 """
     update_state!(model, A, F, Fn)
 
-Update the state variables. The state variables must be initialized using the function
-[`CellState`](@ref) with the constitutive model.
+Update the state variables, built by [`CellState`](@ref) (Gridap's loop) or `KernelState` (compiled kernels).
 
 The Gridap function expects the following order of arguments: `update_state!(updater, cell_states, cell_fields)`,
 hence, the order of the arguments differ from the standard energy function, like `Ψ(F, Fn, A...)`
-
-`backend = :compiled` (HyperFEMKernels loaded) runs the update with the engine's kernels whatever the
-storage of the states; states created with `CellState(model, dΩ; backend = :compiled)` use the
-engine with any backend.
 """
-function Gridap.CellData.update_state!(model::PhysicalModel, vars...; backend=:lazy)
-  state = initialize_state(model)
+function Gridap.CellData.update_state!(model::PhysicalModel, vars...)
+  state = initial_state(model)
   (isnothing(state) || state === ()) && return nothing
   throw(ArgumentError("update_state!: $(nameof(typeof(model))) has internal variables, but none of its " *
     "methods matches the arguments it received, so the state would not be updated. If it was called " *
     "through a composite model (electro-, thermo-mechanical...), check the arguments of that call."
     ))
 end
-
-"""
-    state_updater(f, backend)
-
-The pointwise updater `f` as executed by `backend` (a symbol or an `AbstractBackend`): `f` itself for
-`LazyBackend`, or the wrapper provided by an extension (`CompiledBackend` by HyperFEMKernels).
-"""
-state_updater(f, backend) = _state_updater(as_backend(backend), f)
-_state_updater(::LazyBackend, f) = f
-_state_updater(b::AbstractBackend, f) = Backends.not_available(b, "the state variables")
 
 
 """

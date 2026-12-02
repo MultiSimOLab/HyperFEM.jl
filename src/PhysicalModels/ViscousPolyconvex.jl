@@ -36,21 +36,13 @@ function update_time_step!(obj::ViscousPolyconvex, Δt::Float64)
   obj.Δt[] = Δt
 end
 
-function initialize_state(::ViscousPolyconvex)
+function initial_state(::ViscousPolyconvex)
   I3D
 end
 
-function Gridap.CellData.CellState(::ViscousPolyconvex, Cv₀::TensorValue, points::Measure; backend=:lazy)
-  new_state(Cv₀, points, backend)
-end
-
-function Gridap.CellData.CellState(obj::ViscousPolyconvex, points::Measure; backend=:lazy)
-  CellState(obj, I3D, points; backend)
-end
-
-function Gridap.CellData.update_state!(obj::ViscousPolyconvex, A, F, Fn; backend=:lazy)
+function Gridap.CellData.update_state!(obj::ViscousPolyconvex, A, F, Fn)
   updater(Aᵅ, Fᵅ, Fnᵅ) = (true, return_mapping(obj, Fᵅ, Fnᵅ, Aᵅ))
-  update_state!(state_updater(updater, backend), A, F, Fn)
+  update_state!(updater, A, F, Fn)
 end
 
 function return_mapping(obj::ViscousPolyconvex, F, Fn, Cvn)

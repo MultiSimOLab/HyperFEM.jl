@@ -7,8 +7,9 @@ module HyperFEMKernelsExt
 
 using HyperFEM
 using HyperFEM.Backends: CompiledBackend
+using HyperFEM.PhysicalModels: PhysicalModel, initial_state, build_state
 import HyperFEMKernels
-using HyperFEMKernels: KernelOperator, update, KernelState, KernelUpdater, MatrixFreeJacobian, MatrixFreeSolver, sparsity_pattern
+using HyperFEMKernels: KernelOperator, update, KernelState, MatrixFreeJacobian, MatrixFreeSolver, sparsity_pattern
 using HyperFEMKernels: KernelFunctional
 using Gridap.FESpaces: FEFunction
 using Gridap: ∫, ∇
@@ -158,10 +159,9 @@ function HyperFEM.ComputationalModels.injectivity_function(::CompiledBackend, in
     end
 end
 
-# State variables: `CellState(model, dΩ; backend = :compiled)` stores them as dense `KernelState`s, whose
-# updates run with the engine automatically; `update_state!(model, ...; backend = :compiled)` runs the
-# update with the engine for Gridap's `CellState`s too.
-HyperFEM.PhysicalModels._new_state(::CompiledBackend, v, points) = KernelState(v, points)
-HyperFEM.PhysicalModels._state_updater(::CompiledBackend, f) = KernelUpdater(f)
+# State variables stored densely: `KernelState(model, dΩ)` and `KernelState(model, A0, dΩ)`. Their updates run
+# with the engine through HyperFEMKernels' `update_state!(updater, ::KernelState, ...)`.
+HyperFEMKernels.KernelState(model::PhysicalModel, points) = KernelState(model, initial_state(model), points)
+HyperFEMKernels.KernelState(model::PhysicalModel, A0, points) = build_state(KernelState, model, A0, points)
 
 end # module

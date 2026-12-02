@@ -223,13 +223,13 @@ projection_setup!(c, x) = numerical_setup!(c.ns, c.A)
 
 """
     StaticNonlinearModel(res, jac, U, V, dirichlet; nls, xh, xh⁻, neumann=nothing, backend=:lazy,
-                         injectivity=nothing, energy=nothing, tangent_switch=nothing, on_converged=nothing)
+                         injectivity=nothing, energy=nothing, tangent_switch=nothing, state_updater=nothing)
 
 Incremental nonlinear model: `res(Λ)` and `jac(Λ)` are the forms at the stage Λ, `dirichlet` the
 `BoundaryConditions` of `U` and `neumann` the [`NeumannConditions`](@ref) added at the load of every step.
 `backend` (`:lazy`, `:compiled` or an [`AbstractBackend`](@ref)) evaluates and assembles the forms; `injectivity`,
-`energy` and `tangent_switch` are hooks of the Newton solver; `on_converged(xh, xh⁻)` is called after every
-converged step (e.g. `update_state!`). See [The static model](@ref).
+`energy` and `tangent_switch` are hooks of the Newton solver; `state_updater(xh, xh⁻)` updates the physics of the
+model after every converged step (e.g. `update_state!`). See [The static model](@ref).
 """
 struct StaticNonlinearModel{A,B,C,D,E,F,G,H} <: ComputationalModel
     res::A
@@ -252,11 +252,11 @@ struct StaticNonlinearModel{A,B,C,D,E,F,G,H} <: ComputationalModel
         injectivity=nothing,
         energy=nothing,
         tangent_switch=nothing,
-        on_converged=nothing)
+        state_updater=nothing)
 
         ∆U = TrialFESpace(U, dirbc, 0.0)
         Un = get_fe_space(xh⁻)
-        on_converged === nothing || Un !== U || throw(ArgumentError("HyperFEM: `on_converged` needs `xh⁻` on a " *
+        state_updater === nothing || Un !== U || throw(ArgumentError("HyperFEM: `state_updater` needs `xh⁻` on a " *
             "trial space of its own: on the space of `xh` it would hold the Dirichlet values of the new step"))
         app_U = dirichlet_applicator(U, dirbc)
         applicators = (app_U, dirichlet_applicator(∆U, dirbc), Un === U ? app_U : dirichlet_applicator(Un, dirbc))
@@ -265,7 +265,7 @@ struct StaticNonlinearModel{A,B,C,D,E,F,G,H} <: ComputationalModel
         x = get_free_dof_values(xh)
         x⁻ = get_free_dof_values(xh⁻)
         hooks = (injectivity=_injectivity_hook(injectivity), energy=energy, tangent_switch=tangent_switch,
-                 on_converged=_on_converged_hook(on_converged, xh, xh⁻))
+                 state_updater=state_updater, states=(xh, xh⁻))
         _res = with_neumann(res(1.0), neumann, 1.0)
         _jac = jac(1.0)
         bk = as_backend(backend)
@@ -286,12 +286,9 @@ _injectivity_hook(dΩ::Measure) = (dΩ, nothing)
 _injectivity_hook(inj::Tuple{Measure,Int}) = inj
 _injectivity_hook(inj) = error("HyperFEM: `injectivity` must be a Measure or a tuple (Measure, field index); got $(typeof(inj))")
 
-# The hook of the converged steps with the FE functions of the model (the same objects every step)
-_on_converged_hook(::Nothing, xh, xh⁻) = nothing
-_on_converged_hook(f, xh, xh⁻) = (call=f, xh=xh, xh⁻=xh⁻)
-
-_call_on_converged!(::Nothing) = nothing
-_call_on_converged!(h) = (h.call(h.xh, h.xh⁻); nothing)
+# A hook of the converged steps, called with the FE functions `(xh, xh⁻)` of the model (the same objects)
+_converged_hook(::Nothing, states) = nothing
+_converged_hook(f, states) = (f(states...); nothing)
 
 _field(uh, ::Nothing) = uh
 _field(uh, i::Int) = uh[i]

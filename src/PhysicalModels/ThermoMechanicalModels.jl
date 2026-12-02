@@ -3,16 +3,12 @@
 # Common functions
 # ===================
 
-function Gridap.CellData.CellState(obj::ThermoMechano, args...; kwargs...)
-  CellState(obj.mechano, args...; kwargs...)
+function initial_state(obj::TM) where {TM<:ThermoMechano}
+  initial_state(obj.mechano)
 end
 
-function initialize_state(obj::TM) where {TM<:ThermoMechano}
-  initialize_state(obj.mechano)
-end
-
-function Gridap.CellData.update_state!(obj::TM, state, F, θ, args...; kwargs...) where {TM<:ThermoMechano}
-  update_state!(obj.mechano, state, F, args...; kwargs...)
+function Gridap.CellData.update_state!(obj::TM, state, F, θ, args...) where {TM<:ThermoMechano}
+  update_state!(obj.mechano, state, F, args...)
 end
 
 function update_time_step!(obj::TM, Δt::Float64) where {TM<:ThermoMechano}

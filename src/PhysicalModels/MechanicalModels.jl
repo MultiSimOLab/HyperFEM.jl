@@ -172,9 +172,8 @@ end
 
 # the state, the time step and the dissipation are those of the regularized model (e.g. a viscous one)
 update_time_step!(obj::HessianRegularization, Δt::Float64) = update_time_step!(obj.mechano, Δt)
-Gridap.CellData.CellState(obj::HessianRegularization, args...; kwargs...) = CellState(obj.mechano, args...; kwargs...)
-initialize_state(obj::HessianRegularization) = initialize_state(obj.mechano)
-Gridap.CellData.update_state!(obj::HessianRegularization, state, args...; kwargs...) = update_state!(obj.mechano, state, args...; kwargs...)
+initial_state(obj::HessianRegularization) = initial_state(obj.mechano)
+Gridap.CellData.update_state!(obj::HessianRegularization, state, args...) = update_state!(obj.mechano, state, args...)
 Dissipation(obj::HessianRegularization) = Dissipation(obj.mechano)
 
 
