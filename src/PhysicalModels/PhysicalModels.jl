@@ -180,7 +180,8 @@ Base.broadcastable(m::PhysicalModel) = Ref(m) # Allows to use the @. syntax for 
     CellState(model, A0, dΩ)
 
 State variables of `model` at the points of `dΩ`, with the value [`initial_state`](@ref)`(model)` or `A0`,
-an initially prestretched, prestressed or relaxed configuration of the same type.
+an initially prestretched, prestressed or relaxed configuration of the same type (for several viscous branches,
+a tuple with one value per branch, or one value for all of them).
 """
 Gridap.CellData.CellState(model::PhysicalModel, points) = CellState(model, initial_state(model), points)
 Gridap.CellData.CellState(model::PhysicalModel, A0, points) = build_state(CellState, model, A0, points)
@@ -190,15 +191,22 @@ Gridap.CellData.CellState(model::PhysicalModel, A0, points) = build_state(CellSt
 
 State variables of `model` with the initial value `A0`, stored by `storage` (`CellState`, `KernelState`).
 """
-function build_state(storage, model::PhysicalModel, A0, points)
+function build_state(storage::Type{S}, model::PhysicalModel, A0, points) where {S}
   default = initial_state(model)
-  typeof(A0) === typeof(default) || throw(ArgumentError("$(nameof(typeof(model))): the initial state must be " *
+  A = _per_branch(default, A0)
+  typeof(A) === typeof(default) || throw(ArgumentError("$(nameof(typeof(model))): the initial state must be " *
     "a $(typeof(default)), the type returned by initial_state, but a $(typeof(A0)) was given"))
-  _build_state(storage, A0, points)
+  _build_state(storage, A, points)
 end
-_build_state(storage, A0, points) = storage(A0, points)
-_build_state(storage, A0::Tuple, points) = map(a -> _build_state(storage, a, points), A0)
-_build_state(storage, ::Nothing, points) = nothing
+_per_branch(default, A0) = A0
+_per_branch(default::Tuple, A0::Tuple) = A0
+_per_branch(default::Tuple, A0) = map(_ -> A0, default)     # one value for every branch
+_build_state(storage::Type{S}, A0, points) where {S} = storage(A0, points)
+# one state per branch; a recursion (not a closure over `storage`) keeps the type of the tuple concrete
+_build_state(storage::Type{S}, A0::Tuple, points) where {S} =
+  (_build_state(storage, first(A0), points), _build_state(storage, Base.tail(A0), points)...)
+_build_state(storage::Type{S}, ::Tuple{}, points) where {S} = ()
+_build_state(storage::Type{S}, ::Nothing, points) where {S} = nothing
 
 
 """

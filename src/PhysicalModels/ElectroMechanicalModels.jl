@@ -51,7 +51,8 @@ end
 # the state, the time step and the dissipation are those of the wrapped model
 update_time_step!(obj::ElectroMechHessianRegularization, Δt::Float64) = update_time_step!(obj.model, Δt)
 initial_state(obj::ElectroMechHessianRegularization) = initial_state(obj.model)
-Gridap.CellData.update_state!(obj::ElectroMechHessianRegularization, state, args...) = update_state!(obj.model, state, args...)
+Gridap.CellData.update_state!(obj::ElectroMechHessianRegularization, state, args...) =
+  update_state!(obj.model, state, args...)
 Dissipation(obj::ElectroMechHessianRegularization) = Dissipation(obj.model)
 
 function (+)(Model1::Electro, Model2::Mechano)
@@ -160,5 +161,6 @@ end
 # the state, the time step and the dissipation are those of the electro-mechanical model
 update_time_step!(obj::FlexoElectroModel, Δt::Float64) = update_time_step!(obj.electromechano, Δt)
 initial_state(obj::FlexoElectroModel) = initial_state(obj.electromechano)
-Gridap.CellData.update_state!(obj::FlexoElectroModel, state, args...) = update_state!(obj.electromechano, state, args...)
+Gridap.CellData.update_state!(obj::FlexoElectroModel, state, args...) =
+  update_state!(obj.electromechano, state, args...)
 Dissipation(obj::FlexoElectroModel) = Dissipation(obj.electromechano)

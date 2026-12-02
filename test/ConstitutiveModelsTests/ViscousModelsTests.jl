@@ -336,7 +336,7 @@ end
 # backends of the state tests, as the simulation tests (HYPERFEM_TEST_BACKENDS, default "lazy,compiled")
 const STATE_TEST_BACKENDS = Tuple(Symbol.(strip.(split(get(ENV, "HYPERFEM_TEST_BACKENDS", "lazy,compiled"), ","))))
 :compiled in STATE_TEST_BACKENDS && @eval using HyperFEMKernels
-# the storage of the states decides how they are updated: Gridap's loop (CellState) or the compiled kernels (KernelState)
+# the storage of the states decides who updates them: Gridap's loop (CellState) or the compiled kernels (KernelState)
 state_storage(backend) = backend === :compiled ? KernelState : CellState
 
 @testset "update_state! of models with internal variables" begin
@@ -397,6 +397,15 @@ state_storage(backend) = backend === :compiled ? KernelState : CellState
       @test first_value(A0) == Cv0
       update_state!(em, A0, Fh, Eh, Fh⁻)
       @test !(first_value(A0) ≈ Cv0) && !(first_value(A0) ≈ first_value(Am))
+      @test first_value(state_storage(backend)(em, Cv0, dΩ)) == Cv0          # one value for every branch
+
+      # ViscousIncompressible: its state is a VectorValue (Uv and a multiplier); both storages update it alike
+      vi = GeneralizedMaxwell(nh, ViscousIncompressible(IsochoricNeoHookean3D(μ=5.6e4), τ=0.82))
+      update_time_step!(vi, 0.1)
+      Avi, Avi_cell = state_storage(backend)(vi, dΩ), CellState(vi, dΩ)
+      update_state!(vi, Avi, Fh, Fh⁻)
+      update_state!(vi, Avi_cell, Fh, Fh⁻)
+      @test first_value(Avi) ≈ first_value(Avi_cell) && !(first_value(Avi) ≈ initial_state(vi)[1])
 
       for (name, model, good, bad) in composites
         @testset "$name" begin
