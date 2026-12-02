@@ -77,7 +77,8 @@ function visco_elastic_simulation(; wrap=identity, backend=:lazy, driver=:transi
   Uu = TrialFESpace(Vu, D_bc, 0.0)
 
   uh = FEFunction(Uu, zero_free_values(Uu))
-  state_vars = state_storage(backend)(cons_model, dΩ)   # :compiled → KernelStates, updated by the engine
+  # the storage decides who updates the states: KernelState (HyperFEMKernels loaded) for :compiled
+  state_vars = backend === :compiled ? KernelState(cons_model, dΩ) : CellState(cons_model, dΩ)
   F,_,_ = get_Kinematics(k)
 
   ls = LUSolver()

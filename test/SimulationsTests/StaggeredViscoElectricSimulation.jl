@@ -74,7 +74,7 @@ function staggered_visco_electric_simulation(; backend=:lazy, t_end=0.5, writevt
   Fh  = F∘∇(uh⁺)'
   Fh⁻ = F∘∇(uh⁻)'
   Eh  = E∘∇(φh⁺)
-  A   = state_storage(backend)(cons_model, dΩ)
+  A   = backend === :compiled ? KernelState(cons_model, dΩ) : CellState(cons_model, dΩ)
 
   # Electrical staggered step
   res_elec(Λ) = (φ, vφ) -> residual(cons_model, Electro, (ku, ke), (uh⁺, φ), vφ, dΩ, 0.0, Fh⁻, A...)
