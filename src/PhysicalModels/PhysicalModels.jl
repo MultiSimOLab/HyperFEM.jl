@@ -179,11 +179,8 @@ Base.broadcastable(m::PhysicalModel) = Ref(m) # Allows to use the @. syntax for 
     CellState(model, dΩ)
     CellState(model, A0, dΩ)
 
-State variables of `model` at the points of `dΩ` (a `Measure` or `CellPoint`), with the value
-[`initial_state`](@ref)`(model)`, or `A0`: an initially prestretched, prestressed or relaxed configuration
-of the same type. A tuple of values (one per viscous branch) gives a tuple of states, and a model without
-state variables gives `nothing`. With HyperFEMKernels loaded, `KernelState(model, dΩ)` and
-`KernelState(model, A0, dΩ)` store them densely, and [`update_state!`](@ref) runs with the compiled kernels.
+State variables of `model` at the points of `dΩ`, with the value [`initial_state`](@ref)`(model)` or `A0`,
+an initially prestretched, prestressed or relaxed configuration of the same type.
 """
 Gridap.CellData.CellState(model::PhysicalModel, points) = CellState(model, initial_state(model), points)
 Gridap.CellData.CellState(model::PhysicalModel, A0, points) = build_state(CellState, model, A0, points)
