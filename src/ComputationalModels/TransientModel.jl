@@ -260,7 +260,8 @@ struct TransientModel{R,J,S<:TimeScheme,SP,D,N,AP,H<:StageHistory,C,HK,MF,PH,IN,
         kinetic=nothing, stage_energy=nothing)
 
         if internal !== nothing
-            Base.depwarn("`TransientModel(…; internal)` is deprecated, use `state_updater` instead.", :TransientModel)
+            Base.depwarn("`TransientModel(…; internal)` is deprecated: use `state_updater` for the physics of the " *
+                         "model or `solve!(…; on_converged)` for other updates.", :TransientModel)
             state_updater === nothing ||
                 throw(ArgumentError("HyperFEM: give `state_updater` only (`internal` is its deprecated name)"))
             state_updater = internal

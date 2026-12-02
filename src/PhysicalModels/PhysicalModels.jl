@@ -236,14 +236,14 @@ function Gridap.CellData.update_state!(model::PhysicalModel, vars...; backend=:l
 end
 
 """
-    pointwise_updater(f, backend)
+    state_updater(f, backend)
 
 The pointwise updater `f` as executed by `backend` (a symbol or an `AbstractBackend`): `f` itself for
 `LazyBackend`, or the wrapper provided by an extension (`CompiledBackend` by HyperFEMKernels).
 """
-pointwise_updater(f, backend) = _pointwise_updater(as_backend(backend), f)
-_pointwise_updater(::LazyBackend, f) = f
-_pointwise_updater(b::AbstractBackend, f) = Backends.not_available(b, "the state variables")
+state_updater(f, backend) = _state_updater(as_backend(backend), f)
+_state_updater(::LazyBackend, f) = f
+_state_updater(b::AbstractBackend, f) = Backends.not_available(b, "the state variables")
 
 
 """

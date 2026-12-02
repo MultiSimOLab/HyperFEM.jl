@@ -41,7 +41,9 @@ would hold the Dirichlet values of the new step, not those of the previous one. 
 is updated.
 
 `solve!(m; on_converged)` takes a hook of the loop with the same arguments, called after `state_updater` in every
-converged step: for what is not the physics of the model (the update of a coupled 0D model, a log...).
+converged step: for what is not the physics of the model (the update of a coupled 0D model, a log...). Without a
+`xh⁻` on a trial space of its own, the `xh⁻` it receives has the free values of the previous step but the Dirichlet
+values of the new one.
 
 ```julia
 Un  = TrialFESpace(V, D_bc, 0.0)

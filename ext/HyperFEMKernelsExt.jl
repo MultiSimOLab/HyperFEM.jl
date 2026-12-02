@@ -162,6 +162,6 @@ end
 # updates run with the engine automatically; `update_state!(model, ...; backend = :compiled)` runs the
 # update with the engine for Gridap's `CellState`s too.
 HyperFEM.PhysicalModels._new_state(::CompiledBackend, v, points) = KernelState(v, points)
-HyperFEM.PhysicalModels._pointwise_updater(::CompiledBackend, f) = KernelUpdater(f)
+HyperFEM.PhysicalModels._state_updater(::CompiledBackend, f) = KernelUpdater(f)
 
 end # module

@@ -149,7 +149,9 @@ the internal variables (`update_state!`, with `CellState` or `KernelState`, thro
 `backend = :compiled`). Post-processing (`post`) runs before the internal variables are updated, so it
 sees the state the residual of the step was evaluated with; inside it `get_previous_state(m)` is the
 state of the previous step, and `get_velocity`/`get_acceleration` are still those of the previous step
-(the commit of the scheme comes after).
+(the commit of the scheme comes after). `solve!(m; on_converged = (xh, xh⁻) -> …)` is called right after
+`state_updater`, with the same arguments, for updates that are not the physics of the model (a coupled 0D
+model, a log...).
 
 ## Energies and output
 

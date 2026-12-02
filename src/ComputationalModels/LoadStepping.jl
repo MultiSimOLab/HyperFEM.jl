@@ -151,7 +151,8 @@ Incremental solve with the stage parameter Λ from 0 to 1 by [`step!`](@ref), co
 (a [`LoadStepping`](@ref) or a `NamedTuple` `(nsteps = …, maxbisec = …)`). The conditions and the
 Neumann term are applied at the load `load(Λ)` (`identity` by default; `StaggeredModel` passes the ramp of
 its step). `presolver(Λ, ΔΛ)` runs before every attempt, `on_bisection(Λ, ΔΛ)` after every bisection and
-`on_converged(xh, xh⁻)` after every converged step, after the `state_updater` of the model (see `step!`).
+`on_converged(xh, xh⁻)` after every converged step, after the `state_updater` of the model (see `step!`; `xh⁻`
+holds the Dirichlet values of the previous step only on a trial space of its own).
 `flagconv` is 1 when Λ = 1 was reached and 0 when the consecutive bisections exceeded `maxbisec`.
 """
 function solve!(m::StaticNonlinearModel;
