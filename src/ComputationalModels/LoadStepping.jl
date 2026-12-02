@@ -77,7 +77,7 @@ that stage and the halved increment. Returns whether the attempt converged. `pre
 `nothing` (no call) or functions of `(Λ, ΔΛ)`.
 """
 function step!(m::StaticNonlinearModel, st::LoadStep, stepping::LoadStepping;
-    ProjectDirichlet::Bool=false, load=identity, post=PostProcessor(), presolver=nothing, on_bisection=nothing,
+    ProjectDirichlet::Bool=false, load=identity, post=_NO_POST, presolver=nothing, on_bisection=nothing,
     on_converged=nothing)
 
     U, V, ∆U, Un = m.spaces
@@ -157,7 +157,7 @@ holds the Dirichlet values of the previous step only on a trial space of its own
 """
 function solve!(m::StaticNonlinearModel;
     stepping=LoadStepping(), RestartState::Bool=false, ProjectDirichlet::Bool=false,
-    post=PostProcessor(), load=identity, presolver=nothing, on_bisection=nothing, on_converged=nothing)
+    post=_NO_POST, load=identity, presolver=nothing, on_bisection=nothing, on_converged=nothing)
 
     stepping = as_stepping(stepping)
     reset!(post)

@@ -547,7 +547,7 @@ and accelerations, Dirichlet values) and `accept!`. Returns whether the step was
 rejection the state, the time, the Dirichlet values and the history are those of the last accepted step.
 """
 function step!(m::TransientModel, st::TimeStep, stepping::TimeControl;
-    ProjectDirichlet::Bool=false, load=identity, post=PostProcessor(), presolver=nothing, on_bisection=nothing,
+    ProjectDirichlet::Bool=false, load=identity, post=_NO_POST, presolver=nothing, on_bisection=nothing,
     on_reject=nothing, on_converged=nothing)
 
     U = m.spaces[1]
@@ -901,7 +901,7 @@ model (`xh`, `vh`); the initial acceleration follows `initial_acceleration`. `on
 after every accepted step, after the `state_updater` of the model (see `step!`).
 """
 function solve!(m::TransientModel; stepping, ProjectDirichlet::Bool=false, load=identity,
-    post=PostProcessor(), presolver=nothing, on_bisection=nothing, on_reject=nothing, on_converged=nothing)
+    post=_NO_POST, presolver=nothing, on_bisection=nothing, on_reject=nothing, on_converged=nothing)
 
     stepping = as_time_stepping(stepping)
     reset!(post)

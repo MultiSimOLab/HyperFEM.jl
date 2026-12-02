@@ -5,10 +5,14 @@ vtk_save(::AbstractPostProcessor) = @abstractmethod
 # ---------------------------------------------------------------------------------------------------------------
 # ParaView collection
 
-# A `.pvd` collection written again, under a temporary name and then renamed, after every entry: it can be opened while
-# the simulation runs and stays valid if the run is interrupted. `c[t] = file` adds a file written by any means (paths
-# relative to the folder of the collection); `c[t] = vtk` saves a WriteVTK file (what `createvtk` returns) and adds it
-# (of a parallel file, only the `.pvtu`). Several entries at the same time are parts of that time.
+"""
+    PVDCollection(path)
+
+ParaView collection (`.pvd`), what `get_pvd(post)` returns, written again (under a temporary name, then renamed) after
+every entry: it can be opened while the simulation runs and stays valid if the run stops. `c[t] = createvtk(…)` saves
+the file and adds it at time `t`; `c[t] = "file"` adds a file written by other means. Several entries at the same time
+are parts of that time.
+"""
 mutable struct PVDCollection
   path::String
   times::Vector{Float64}
@@ -34,7 +38,12 @@ function _add!(c::PVDCollection, file, t)
   push!(c.parts, count(==(tf), c.times))
   push!(c.times, tf)
   push!(c.files, rel)
-  _save(c)
+  try
+    _save(c)
+  catch
+    pop!(c.parts); pop!(c.times); pop!(c.files)       # an entry that is not on disk is not in the collection
+    rethrow()
+  end
 end
 
 function Base.setindex!(c::PVDCollection, vtk, t::Real)
@@ -47,7 +56,7 @@ function Base.setindex!(c::PVDCollection, vtk, t::Real)
   c
 end
 
-_fmt(t::Float64) = isinteger(t) ? string(Int(t)) : string(t)
+_fmt(t::Float64) = isinteger(t) && abs(t) < 2.0^53 ? string(Int(t)) : string(t)
 _escape(f) = replace(f, "&" => "&amp;", "<" => "&lt;", ">" => "&gt;", "\"" => "&quot;")
 
 function _save(c::PVDCollection)
@@ -76,7 +85,8 @@ end
 Calls `f(post)` after every converged step of `solve!(model; post)`; a `NamedTuple` returned by `f` is recorded
 (see [`get_history`](@ref)). With `filepath`, `get_pvd(post)` is the ParaView collection `<filepath>/<name>.pvd`,
 written again after every entry. `get_state`, `get_step` and `get_time` give the state, the number and the stage
-(or time) of the step; `post.Λ` holds the stages of the steps. `PostProcessor()` does nothing.
+(or time) of the step; `post.Λ` holds the stages of the steps. `PostProcessor()` does nothing. Inside a
+`StaggeredModel`, the post-processor of an inner model starts again in every pass (output per step: `on_step`).
 """
 struct PostProcessor{M,F} <: AbstractPostProcessor
   model::M
@@ -93,9 +103,19 @@ _new_post(model, f, filepath, name) = PostProcessor(model, f, filepath, String(n
 
 PostProcessor() = _new_post(nothing, Returns(nothing), nothing, "Results")
 
-PostProcessor(f, model::ComputationalModel; filepath::Union{Nothing,AbstractString}=nothing,
-              name::AbstractString="Results") =
-  _new_post(model, f, filepath === nothing ? nothing : String(filepath), name)
+function PostProcessor(f, model::ComputationalModel; filepath::Union{Nothing,AbstractString}=nothing,
+                       name::AbstractString="Results")
+  (isempty(name) || occursin('/', name) || occursin('\\', name)) &&
+    throw(ArgumentError("HyperFEM: `name` must be a file name without path separators (got \"$name\")"))
+  # absolute: a change of directory during the run does not move the output
+  _new_post(model, f, filepath === nothing ? nothing : abspath(filepath), name)
+end
+
+PostProcessor(::ComputationalModel, f; kwargs...) = throw(ArgumentError(
+  "HyperFEM: `PostProcessor(model, f; is_vtk, filepath)` was replaced by `PostProcessor(f, model; filepath, name)`"))
+
+# the default post-processor of `solve!`: it keeps no state, so one object serves every solve
+const _NO_POST = PostProcessor()
 
 (::PostProcessor{Nothing})(Λ) = nothing
 
@@ -105,7 +125,12 @@ function (p::PostProcessor)(Λ)
   nothing
 end
 
-_record!(p::PostProcessor, r::NamedTuple) = (push!(p.records, (get_step(p), r)); nothing)
+function _record!(p::PostProcessor, r::NamedTuple)
+  (haskey(r, :step) || haskey(r, :time)) &&
+    throw(ArgumentError("HyperFEM: `step` and `time` are columns of `get_history`: rename them in the callback"))
+  push!(p.records, (get_step(p), r))
+  nothing
+end
 _record!(p::PostProcessor, r) = nothing
 
 """
@@ -113,6 +138,8 @@ _record!(p::PostProcessor, r) = nothing
 
 Empties the stages and the records of `post` and starts its collection again (called by `solve!`).
 """
+reset!(p::PostProcessor{Nothing}) = p
+
 function reset!(p::PostProcessor)
   empty!(p.Λ)
   empty!(p.records)
@@ -130,9 +157,10 @@ The ParaView collection of `post` (with `filepath`): `get_pvd(post)[t] = createv
 time `t`.
 """
 function get_pvd(p::PostProcessor)
-  p.pvd[] === nothing && throw(ArgumentError("HyperFEM: the post-processor has no collection " *
+  c = p.pvd[]
+  c === nothing && throw(ArgumentError("HyperFEM: the post-processor has no collection " *
     "(it needs `filepath`, and it is started by `solve!`)"))
-  p.pvd[]
+  c
 end
 
 "`vtk_save(post)`: nothing to do, the collection of `post` is written after every entry (called by `solve!`)."

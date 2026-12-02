@@ -533,7 +533,7 @@ Solve of the linear problem with the right-hand side of the model (or the vector
 when the model has no linear form or `b` is given) and the numerical setup updated; with
 `Assembly = false` the matrix and its setup of the last assembly are reused.
 """
-function solve!(m::StaticLinearModel; Assembly=true, post=PostProcessor())
+function solve!(m::StaticLinearModel; Assembly=true, post=_NO_POST)
 
     reset!(post)
     U, V = m.spaces
@@ -551,7 +551,7 @@ end
 
 
 
-function solve!(m::StaticLinearModel, b::Vector{Float64}; Assembly=true, post=PostProcessor())
+function solve!(m::StaticLinearModel, b::Vector{Float64}; Assembly=true, post=_NO_POST)
 
     reset!(post)
     U, V = m.spaces
@@ -565,7 +565,7 @@ end
 
 
 
-function solve!(m::StaticLinearModel{<:AbstractVector}; Assembly=true, post=PostProcessor())
+function solve!(m::StaticLinearModel{<:AbstractVector}; Assembly=true, post=_NO_POST)
     reset!(post)
     U, V = m.spaces
     U0 = U[1]

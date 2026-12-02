@@ -29,7 +29,6 @@ Monolithic simulation of the nonlinear electro-mechanical deformation of a diele
 using HyperFEM
 using Gridap, GridapGmsh, DrWatson
 using Gridap.FESpaces
-using WriteVTK
 
 
 simdir = datadir("sims", "Static_ElectroMechanical")
@@ -103,7 +102,7 @@ post_model = PostProcessor(comp_model; filepath=simdir) do post
 end
 
 # Solve
-x = solve!(comp_model; stepping=(nsteps=5, maxbisec=5), post=post_model)
+x, flag = solve!(comp_model; stepping=(nsteps=5, maxbisec=5), post=post_model)
 ```
 
 `stepping` controls the load increments (Λ from 0 to 1, bisection of failed increments). More examples are in the
