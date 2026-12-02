@@ -336,6 +336,8 @@ end
 # backends of the state tests, as the simulation tests (HYPERFEM_TEST_BACKENDS, default "lazy,compiled")
 const STATE_TEST_BACKENDS = Tuple(Symbol.(strip.(split(get(ENV, "HYPERFEM_TEST_BACKENDS", "lazy,compiled"), ","))))
 :compiled in STATE_TEST_BACKENDS && @eval using HyperFEMKernels
+# the storage of the states decides how they are updated: Gridap's loop (CellState) or the compiled kernels (KernelState)
+state_storage(backend) = backend === :compiled ? KernelState : CellState
 
 @testset "update_state! of models with internal variables" begin
   PM = HyperFEM.PhysicalModels
@@ -382,21 +384,30 @@ const STATE_TEST_BACKENDS = Tuple(Symbol.(strip.(split(get(ENV, "HYPERFEM_TEST_B
       # the internal variables of the viscous model change after an update
       mech = visco()
       update_time_step!(mech, 0.1)
-      Am = CellState(mech, dΩ; backend)
+      Am = state_storage(backend)(mech, dΩ)
       initial = first_value(Am)
-      update_state!(mech, Am, Fh, Fh⁻; backend)
+      update_state!(mech, Am, Fh, Fh⁻)
       @test !(first_value(Am) ≈ initial)
+
+      # an initially relaxed configuration, given through a composite model, is the starting point of the update
+      Cv0 = TensorValue(1.1, 0.0, 0.0, 0.0, 1/sqrt(1.1), 0.0, 0.0, 0.0, 1/sqrt(1.1))
+      em = ElectroMechModel(mechano=visco(), electro=diel)
+      update_time_step!(em, 0.1)
+      A0 = state_storage(backend)(em, (Cv0, Cv0), dΩ)
+      @test first_value(A0) == Cv0
+      update_state!(em, A0, Fh, Eh, Fh⁻)
+      @test !(first_value(A0) ≈ Cv0) && !(first_value(A0) ≈ first_value(Am))
 
       for (name, model, good, bad) in composites
         @testset "$name" begin
           m = model()
           update_time_step!(m, 0.1)
-          A = CellState(m, dΩ; backend)
+          A = state_storage(backend)(m, dΩ)
           # a wrong argument list throws (it used to do nothing) and leaves the state unchanged
-          @test_throws ArgumentError update_state!(m, A, bad...; backend)
+          @test_throws ArgumentError update_state!(m, A, bad...)
           @test first_value(A) == initial
           # the right one updates as the mechanical model alone
-          update_state!(m, A, good...; backend)
+          update_state!(m, A, good...)
           @test first_value(A) == first_value(Am)
         end
       end
@@ -410,9 +421,9 @@ const STATE_TEST_BACKENDS = Tuple(Symbol.(strip.(split(get(ENV, "HYPERFEM_TEST_B
   @test_throws "GeneralizedMaxwell has internal variables" update_state!(m, A, Fh, Fh⁻)
 
   # models without internal variables accept any update and do nothing: no state (`nothing`) or no branches (`()`)
-  @test isnothing(initialize_state(nh))
+  @test isnothing(initial_state(nh))
   @test isnothing(update_state!(nh, nothing, Fh, Fh⁻))
-  @test initialize_state(GeneralizedMaxwell(nh)) === ()
+  @test initial_state(GeneralizedMaxwell(nh)) === ()
   @test isnothing(update_state!(GeneralizedMaxwell(nh), (), Fh))
   em0 = ElectroMechModel(mechano=GeneralizedMaxwell(nh), electro=diel)
   @test isnothing(update_state!(em0, CellState(em0, dΩ), Fh, Fh⁻))
@@ -434,7 +445,7 @@ end
     @testset "$name" begin
       inner = visco()
       model = wrap(inner)
-      @test initialize_state(model) == initialize_state(inner)
+      @test initial_state(model) == initial_state(inner)
       update_time_step!(model, 0.37)
       @test inner.branches[1].Δt[] == 0.37
       @test inner.branches[2].Δt[] == 0.37

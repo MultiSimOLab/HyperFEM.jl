@@ -16,6 +16,8 @@ using Test
 const TEST_BACKENDS = Tuple(Symbol.(strip.(split(get(ENV, "HYPERFEM_TEST_BACKENDS", "lazy,compiled"), ","))))
 all(b -> b in (:lazy, :compiled), TEST_BACKENDS) || error("HYPERFEM_TEST_BACKENDS: unknown backend in $TEST_BACKENDS")
 :compiled in TEST_BACKENDS && @eval using HyperFEMKernels      # activates the extension HyperFEMKernelsExt
+"Storage of the state variables for a backend: its type decides who updates them."
+state_storage(backend) = backend === :compiled ? KernelState : CellState
 
 include("ViscoElasticSimulation.jl")
 include("StaticMechanicalDirichletSimulation.jl")

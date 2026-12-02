@@ -60,7 +60,7 @@ res(ctx) = (u, v)     -> residual(cons_model, k, field(ctx, u), v, dΩ, ctx.t, F
 jac(ctx) = (u, du, v) -> jacobian(cons_model, k, field(ctx, u), δfield(ctx, du), v, dΩ, ctx.t, F∘∇(ctx.u⁻)', A...)
 m = TransientModel(res, jac, Uu, Vu, D_bc; scheme=QuasiStatic(), xh=uh,
                    physics=cons_model, nls, backend,
-                   on_converged=(xh, xh⁻) -> update_state!(cons_model, A, F∘∇(xh)', F∘∇(xh⁻)'; backend))
+                   on_converged=(xh, xh⁻) -> update_state!(cons_model, A, F∘∇(xh)', F∘∇(xh⁻)'))
 solve!(m; stepping=TimeStepping(; Δt=0.05, t_end=15.0, maxbisec=4), post, ProjectDirichlet=true)
 ```
 
@@ -145,8 +145,10 @@ by hand: `initialize!(m, st)` and then `step!(m, st, stepping)` until `finished(
 `physics = cons_model` makes the driver call `update_time_step!(cons_model, Δt)` before every attempt
 with the real Δt (also after a bisection or a rejection). `on_converged = (xh, xh⁻) -> …` is called when a
 step is accepted, with the new state and the state of the previous step, and is where the user updates
-the internal variables (`update_state!`, with `CellState` or `KernelState`, through the engine when
-`backend = :compiled`). Post-processing (`post`) runs before the internal variables are updated, so it
+the internal variables (`update_state!`). Their storage decides how: `A = CellState(cons_model, dΩ)` is
+updated by Gridap's loop and `A = KernelState(cons_model, dΩ)` (HyperFEMKernels loaded) by the compiled
+kernels, whatever the `backend` of the driver. `CellState(cons_model, A0, dΩ)` starts from an initially
+prestretched, prestressed or relaxed configuration `A0`, of the type of `initial_state(cons_model)`. Post-processing (`post`) runs before the internal variables are updated, so it
 sees the state the residual of the step was evaluated with; inside it `get_previous_state(m)` is the
 state of the previous step, and `get_velocity`/`get_acceleration` are still those of the previous step
 (the commit of the scheme comes after).
