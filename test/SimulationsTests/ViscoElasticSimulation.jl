@@ -7,7 +7,7 @@ using HyperFEM.DiscreteModeling.EvolutionFunctions
     visco_elastic_simulation(; backend=:lazy, driver=:transient, t_end=2, writevtk=false, verbose=false, nls=nothing, stepping=nothing)
 
 Uniaxial loading–unloading of a generalized Maxwell bar (three viscous branches), the internal variables
-in `CellState`s (`backend = :compiled` stores them as `KernelState`s, updated by the engine). `driver`
+in `CellState`s (`KernelState`s with `backend = :compiled`, updated by the engine). `driver`
 selects the time loop: `:transient` — `TransientModel` with the `QuasiStatic` scheme, the viscous
 constitutive update through the `physics`/`state_updater` hooks and the state of the previous step through
 `ctx.u⁻`; `:static` — the load-step loop of `StaticNonlinearModel` with the load factor as time and the
@@ -77,7 +77,7 @@ function visco_elastic_simulation(; wrap=identity, backend=:lazy, driver=:transi
   Uu = TrialFESpace(Vu, D_bc, 0.0)
 
   uh = FEFunction(Uu, zero_free_values(Uu))
-  state_vars = CellState(cons_model, dΩ; backend)      # :compiled → KernelStates, updated by the engine
+  state_vars = state_storage(backend)(cons_model, dΩ)   # :compiled → KernelStates, updated by the engine
   F,_,_ = get_Kinematics(k)
 
   ls = LUSolver()
@@ -97,7 +97,7 @@ function visco_elastic_simulation(; wrap=identity, backend=:lazy, driver=:transi
     push!(λx, 1.0 + component_LInf(uh, :x, Ω) / long)
   end
 
-  state_updater(uh, unh) = update_state!(cons_model, state_vars, F∘(∇(uh)'), F∘(∇(unh)'); backend)
+  state_updater(uh, unh) = update_state!(cons_model, state_vars, F∘(∇(uh)'), F∘(∇(unh)'))
 
   if driver === :transient
     # general level of the stage contract: the field of the stage, the time and the state of the previous

@@ -50,9 +50,8 @@ end
 
 # the state, the time step and the dissipation are those of the wrapped model
 update_time_step!(obj::ElectroMechHessianRegularization, Δt::Float64) = update_time_step!(obj.model, Δt)
-Gridap.CellData.CellState(obj::ElectroMechHessianRegularization, args...; kwargs...) = CellState(obj.model, args...; kwargs...)
-initialize_state(obj::ElectroMechHessianRegularization) = initialize_state(obj.model)
-Gridap.CellData.update_state!(obj::ElectroMechHessianRegularization, state, args...; kwargs...) = update_state!(obj.model, state, args...; kwargs...)
+initial_state(obj::ElectroMechHessianRegularization) = initial_state(obj.model)
+Gridap.CellData.update_state!(obj::ElectroMechHessianRegularization, state, args...) = update_state!(obj.model, state, args...)
 Dissipation(obj::ElectroMechHessianRegularization) = Dissipation(obj.model)
 
 function (+)(Model1::Electro, Model2::Mechano)
@@ -116,16 +115,12 @@ function update_time_step!(obj::ElectroMechModel, Δt::Float64)
   update_time_step!(obj.mechano, Δt)
 end
 
-function Gridap.CellData.CellState(obj::ElectroMechModel, args...; kwargs...)
-  CellState(obj.mechano, args...; kwargs...)
+function initial_state(obj::ElectroMechModel)
+  initial_state(obj.mechano)
 end
 
-function initialize_state(obj::ElectroMechModel)
-  initialize_state(obj.mechano)
-end
-
-function Gridap.CellData.update_state!(obj::ElectroMechModel, state, F, E, args...; kwargs...)
-  update_state!(obj.mechano, state, F, args...; kwargs...)
+function Gridap.CellData.update_state!(obj::ElectroMechModel, state, F, E, args...)
+  update_state!(obj.mechano, state, F, args...)
 end
 
 function Dissipation(obj::ElectroMechModel)
@@ -164,7 +159,6 @@ end
 
 # the state, the time step and the dissipation are those of the electro-mechanical model
 update_time_step!(obj::FlexoElectroModel, Δt::Float64) = update_time_step!(obj.electromechano, Δt)
-Gridap.CellData.CellState(obj::FlexoElectroModel, args...; kwargs...) = CellState(obj.electromechano, args...; kwargs...)
-initialize_state(obj::FlexoElectroModel) = initialize_state(obj.electromechano)
-Gridap.CellData.update_state!(obj::FlexoElectroModel, state, args...; kwargs...) = update_state!(obj.electromechano, state, args...; kwargs...)
+initial_state(obj::FlexoElectroModel) = initial_state(obj.electromechano)
+Gridap.CellData.update_state!(obj::FlexoElectroModel, state, args...) = update_state!(obj.electromechano, state, args...)
 Dissipation(obj::FlexoElectroModel) = Dissipation(obj.electromechano)

@@ -31,10 +31,6 @@ struct NoSuchBackend <: AbstractBackend end
   end
   @test err isa ErrorException && occursin("NoSuchBackend", err.msg)
   @test_throws ErrorException StaticNonlinearModel(p.res, p.jac, p.U, p.V, p.bc; backend=:fast)
-  dΩ = Measure(Triangulation(CartesianDiscreteModel((0, 1), (2,))), 2)
-  @test HyperFEM.PhysicalModels.new_state(1.0, dΩ, :lazy) isa Gridap.CellData.CellState
-  @test_throws ErrorException HyperFEM.PhysicalModels.new_state(1.0, dΩ, NoSuchBackend())
-  @test_throws ErrorException HyperFEM.PhysicalModels.state_updater(identity, NoSuchBackend())
 end
 
 @testset "Typed caches" begin

@@ -41,22 +41,13 @@ function update_time_step!(obj::ViscousIncompressible, Δt::Float64)
   obj.Δt[] = Δt
 end
 
-function Gridap.CellData.CellState(::ViscousIncompressible, F0::TensorValue, points::Measure; backend=:lazy)
-  v = VectorValue(F0..., 0.0)
-  new_state(v, points, backend)
-end
-
-function Gridap.CellData.CellState(obj::ViscousIncompressible, points::Measure; backend=:lazy)
-  CellState(obj, I3D, points; backend)
-end
-
-function initialize_state(::ViscousIncompressible)
+function initial_state(::ViscousIncompressible)
   VectorValue(I3D..., 0.0)
 end
 
-function Gridap.CellData.update_state!(obj::ViscousIncompressible, A, F, Fn; backend=:lazy)
+function Gridap.CellData.update_state!(obj::ViscousIncompressible, A, F, Fn)
   updater(Aᵅ, Fᵅ, Fnᵅ) = (true, return_mapping(obj, Fᵅ, Fnᵅ, Aᵅ))
-  update_state!(state_updater(updater, backend), A, F, Fn)
+  update_state!(updater, A, F, Fn)
 end
 
 function return_mapping(obj::ViscousIncompressible, F, Fn, A)
@@ -119,17 +110,13 @@ function update_time_step!(obj::NVisco, Δt::Float64)
   Δt
 end
 
-function Gridap.CellData.CellState(obj::NVisco, args...; kwargs...)
-  map(b -> CellState(b, args...; kwargs...), obj)
+function initial_state(obj::NVisco)
+  map(initial_state, obj)
 end
 
-function initialize_state(obj::NVisco)
-  map(initialize_state, obj)
-end
-
-function Gridap.CellData.update_state!(obj::NVisco, states, F, Fn; kwargs...)
+function Gridap.CellData.update_state!(obj::NVisco, states, F, Fn)
   @assert length(obj) == length(states)
-  map((b, s) -> update_state!(b, s, F, Fn; kwargs...), obj, states)
+  map((b, s) -> update_state!(b, s, F, Fn), obj, states)
 end
 
 function return_mapping(obj::NVisco, F, Fn, A::Vararg{Any,K}) where {K}
@@ -186,20 +173,16 @@ function update_time_step!(obj::GeneralizedMaxwell, Δt::Float64)
   update_time_step!(obj.branches, Δt)
 end
 
-function Gridap.CellData.CellState(obj::GeneralizedMaxwell, args...; kwargs...)
-  CellState(obj.branches, args...; kwargs...)
+function initial_state(obj::GeneralizedMaxwell)
+  initial_state(obj.branches)
 end
 
-function initialize_state(obj::GeneralizedMaxwell)
-  initialize_state(obj.branches)
+function Gridap.CellData.update_state!(obj::GeneralizedMaxwell{<:IsoElastic}, states, F, Fn)
+  update_state!(obj.branches, states, F, Fn)
 end
 
-function Gridap.CellData.update_state!(obj::GeneralizedMaxwell{<:IsoElastic}, states, F, Fn; kwargs...)
-  update_state!(obj.branches, states, F, Fn; kwargs...)
-end
-
-function Gridap.CellData.update_state!(obj::GeneralizedMaxwell{<:AnisoElastic}, states, F, n, Fn; kwargs...)
-  update_state!(obj.branches, states, F, Fn; kwargs...)
+function Gridap.CellData.update_state!(obj::GeneralizedMaxwell{<:AnisoElastic}, states, F, n, Fn)
+  update_state!(obj.branches, states, F, Fn)
 end
 
 function return_mapping(obj::GeneralizedMaxwell{<:IsoElastic}, F, Fn, A::Vararg{Any,K}) where {K}

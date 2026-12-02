@@ -1,6 +1,6 @@
 """
-Assembly backends of HyperFEM: who evaluates and assembles the weak forms in the drivers and who
-stores and updates the state variables. [`LazyBackend`](@ref) (`:lazy`, the default) is Gridap's lazy
+Assembly backends of HyperFEM: who evaluates and assembles the weak forms in the drivers (the state
+variables are stored and updated as their type says: `CellState` or `KernelState`). [`LazyBackend`](@ref) (`:lazy`, the default) is Gridap's lazy
 cell-by-cell evaluation; [`CompiledBackend`](@ref) (`:compiled`) the compiled, threaded kernels of
 HyperFEMKernels, enabled by its extension (`using HyperFEMKernels`). Every `backend` keyword accepts
 the symbol or the backend itself (`as_backend`).
