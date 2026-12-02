@@ -64,19 +64,21 @@ finished(st::LoadStep) = isapprox(st.Λ, 1.0; atol=1e-12)
 
 """
     step!(m::StaticNonlinearModel, st::LoadStep, stepping::LoadStepping;
-          ProjectDirichlet, load, post, presolver, on_bisection) -> Bool
+          ProjectDirichlet, load, post, presolver, on_bisection, on_converged) -> Bool
 
 One attempt of the incremental loop: the next increment of `st` from the last converged state of `m`
 (`presolver(Λ, ΔΛ)` is called first with the stage of the last converged increment and the increment to
 try; then the Dirichlet projection when `ProjectDirichlet`, which may cut the increment by its safe load
 factor), the Newton solve at the target stage and, on convergence, the update of `st` and of the model
-(`post` is called at the new stage, then `on_converged` of the model; the increment grows according to
-`stepping`); on failure the state, the stage and the Dirichlet values of the trial space return to the last
-converged increment, the increment is bisected and `on_bisection(Λ, ΔΛ)` is called with that stage and the halved increment. Returns whether
-the attempt converged. The hooks are `nothing` (no call) or functions of `(Λ, ΔΛ)`.
+(`post` is called at the new stage, then the `state_updater` of the model and `on_converged(xh, xh⁻)`; the
+increment grows according to `stepping`); on failure the state, the stage and the Dirichlet values of the trial
+space return to the last converged increment, the increment is bisected and `on_bisection(Λ, ΔΛ)` is called with
+that stage and the halved increment. Returns whether the attempt converged. `presolver` and `on_bisection` are
+`nothing` (no call) or functions of `(Λ, ΔΛ)`.
 """
 function step!(m::StaticNonlinearModel, st::LoadStep, stepping::LoadStepping;
-    ProjectDirichlet::Bool=false, load=identity, post=PostProcessor(), presolver=nothing, on_bisection=nothing)
+    ProjectDirichlet::Bool=false, load=identity, post=PostProcessor(), presolver=nothing, on_bisection=nothing,
+    on_converged=nothing)
 
     U, V, ∆U, Un = m.spaces
     app_U, _, app_Un = m.applicators
@@ -118,7 +120,8 @@ function step!(m::StaticNonlinearModel, st::LoadStep, stepping::LoadStepping;
         st.nsteps += 1
         st.nbisect = 0
         post(Λ)
-        _call_on_converged!(m.hooks.on_converged)
+        _converged_hook(m.hooks.state_updater, m.hooks.states)
+        _converged_hook(on_converged, m.hooks.states)
         x⁻ .= x
         ∆Λ = ∆Λnext
     else
@@ -142,18 +145,18 @@ _hook(f, Λ, ΔΛ) = (f(Λ, ΔΛ); nothing)
 
 """
     solve!(m::StaticNonlinearModel; stepping, RestartState, ProjectDirichlet, post, load=identity,
-           presolver=nothing, on_bisection=nothing) -> (x, flagconv)
+           presolver=nothing, on_bisection=nothing, on_converged=nothing) -> (x, flagconv)
 
 Incremental solve with the stage parameter Λ from 0 to 1 by [`step!`](@ref), controlled by `stepping`
 (a [`LoadStepping`](@ref) or a `NamedTuple` `(nsteps = …, maxbisec = …)`). The conditions and the
 Neumann term are applied at the load `load(Λ)` (`identity` by default; `StaggeredModel` passes the ramp of
-its step). `presolver(Λ, ΔΛ)` runs before every attempt and `on_bisection(Λ, ΔΛ)` after every bisection
-(see `step!`). `flagconv` is 1 when Λ = 1 was reached and 0 when the consecutive bisections exceeded
-`maxbisec`.
+its step). `presolver(Λ, ΔΛ)` runs before every attempt, `on_bisection(Λ, ΔΛ)` after every bisection and
+`on_converged(xh, xh⁻)` after every converged step, after the `state_updater` of the model (see `step!`).
+`flagconv` is 1 when Λ = 1 was reached and 0 when the consecutive bisections exceeded `maxbisec`.
 """
 function solve!(m::StaticNonlinearModel;
     stepping=LoadStepping(), RestartState::Bool=false, ProjectDirichlet::Bool=false,
-    post=PostProcessor(), load=identity, presolver=nothing, on_bisection=nothing)
+    post=PostProcessor(), load=identity, presolver=nothing, on_bisection=nothing, on_converged=nothing)
 
     stepping = as_stepping(stepping)
     reset!(post)
@@ -172,7 +175,7 @@ function solve!(m::StaticNonlinearModel;
     x⁻ .= x
 
     while !finished(st)
-        step!(m, st, stepping; ProjectDirichlet, load, post, presolver, on_bisection)
+        step!(m, st, stepping; ProjectDirichlet, load, post, presolver, on_bisection, on_converged)
         if st.nbisect > stepping.maxbisec
             @warn "Maximum number of bisections reached"
             flagconv = 0

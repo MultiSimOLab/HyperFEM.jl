@@ -50,7 +50,7 @@ end
 
 function Gridap.CellData.update_state!(obj::ViscousPolyconvex, A, F, Fn; backend=:lazy)
   updater(Aᵅ, Fᵅ, Fnᵅ) = (true, return_mapping(obj, Fᵅ, Fnᵅ, Aᵅ))
-  update_state!(state_updater(updater, backend), A, F, Fn)
+  update_state!(pointwise_updater(updater, backend), A, F, Fn)
 end
 
 function return_mapping(obj::ViscousPolyconvex, F, Fn, Cvn)

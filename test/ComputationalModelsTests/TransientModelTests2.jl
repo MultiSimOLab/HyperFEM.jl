@@ -107,8 +107,8 @@ end
   # the internal-variable hook: called once per accepted step (never on a failed attempt), after the
   # post-processing, with the new state and the state of the previous step
   calls = Ref(0); prev = Ref(0.0); seen_by_post = Ref(0)
-  on_converged = (uh, unh) -> (calls[] += 1; prev[] = norm(get_free_dof_values(unh)); nothing)
-  m = TransientModel(res, jac, U, V, bc; scheme=Newmark(), mass, nls=FailAtT(nls(), [3]), on_converged)
+  state_updater = (uh, unh) -> (calls[] += 1; prev[] = norm(get_free_dof_values(unh)); nothing)
+  m = TransientModel(res, jac, U, V, bc; scheme=Newmark(), mass, nls=FailAtT(nls(), [3]), state_updater)
   post = PostProcessor(m, _ -> (seen_by_post[] = calls[]); is_vtk=false, filepath=mktempdir())
   st = TimeStep(TimeStepping(; Δt=t_end / 5, t_end))
   stepping = TimeStepping(; Δt=t_end / 5, t_end, maxbisec=3)

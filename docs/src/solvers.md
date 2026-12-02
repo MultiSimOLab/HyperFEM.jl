@@ -33,17 +33,22 @@ Hooks of the Newton solver, all optional. The solver receives the operator of th
 - `tangent_switch`: the `TangentSwitch` shared by the `HessianRegularization` wrappers of the models in `jac`,
   which the hybrid Newton (`HybridTangent`) flips between the consistent and the projected tangent.
 
-`on_converged(xh, xh⁻)` is called after every converged load step, after the post-processing and before `xh⁻`
-takes the new state, with the FE functions `xh` and `xh⁻` of the model; never after a failed attempt. It is the
-place to update the internal variables of the material (`update_state!`), as the hook of the same name of
-`TransientModel`. It needs `xh⁻` on a trial space of its own: on the space of `xh` it would hold the Dirichlet
-values of the new step, not those of the previous one.
+`state_updater(xh, xh⁻)` updates the physics of the model: it is called after every converged load step, after
+the post-processing and before `xh⁻` takes the new state, with the FE functions `xh` and `xh⁻` of the model; never
+after a failed attempt. It is the place to update the internal variables of the material (`update_state!`), as the
+keyword of the same name of `TransientModel`. It needs `xh⁻` on a trial space of its own: on the space of `xh` it
+would hold the Dirichlet values of the new step, not those of the previous one. Without it (the default), nothing
+is updated.
+
+`solve!(m; on_converged)` takes a hook of the loop with the same arguments, called after `state_updater` in every
+converged step: for what is not the physics of the model (the update of a coupled 0D model, a log...).
 
 ```julia
 Un  = TrialFESpace(V, D_bc, 0.0)
 unh = FEFunction(Un, zero_free_values(Un))
-m = StaticNonlinearModel(res, jac, U, V, D_bc; nls, xh=uh, xh⁻=unh,
-                         on_converged=(xh, xh⁻) -> update_state!(cons_model, A, F∘∇(xh)', F∘∇(xh⁻)'))
+state_updater(xh, xh⁻) = update_state!(cons_model, A, F∘∇(xh)', F∘∇(xh⁻)')
+m = StaticNonlinearModel(res, jac, U, V, D_bc; nls, xh=uh, xh⁻=unh, state_updater)
+solve!(m; stepping=(nsteps=20, maxbisec=4), post)
 ```
 
 ## Solvers for large problems
