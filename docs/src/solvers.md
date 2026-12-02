@@ -11,6 +11,41 @@ up to ΔΛ = 0.016. By default (`grow = 1`, `ΔΛmax = 1/nsteps`, `neasy = 1`) t
 A small initial increment with a larger `ΔΛmax` gets through a hard start and speeds up where the problem allows it;
 `neasy = 2` (Abaqus' rule) makes a large `ΔΛmax` safer.
 
+## The static model
+
+`StaticNonlinearModel(res, jac, U, V, dirichlet; …)` solves the incremental problem with `res(Λ)` and `jac(Λ)`,
+functions of the stage Λ. `dirichlet` are the `BoundaryConditions` of `U`; `neumann`, if any, the
+`NeumannConditions` added to the residual by the driver at the load of every step. The model owns the Dirichlet
+applicators of its spaces (`get_applicators`: those of `U`, `∆U` and the space of `xh⁻`). `backend` (`:lazy`,
+`:compiled` or an `AbstractBackend`) selects who evaluates and assembles the forms (see `build_operator`);
+`assem_U` is a custom Gridap assembler for the lazy backend only (see `assembler`).
+
+Hooks of the Newton solver, all optional. The solver receives the operator of the backend wrapped in a
+`ModelOperator` with them.
+
+- `injectivity`: the measure whose quadrature points must keep `det F > 0` (`dΩ`, or `(dΩ, i)` when the
+  displacement is the field `i` of a multi-field space). It gives the injectivity step of `InjectivityLS` and the
+  safe load factor of the Dirichlet projection (see `injectivity_step`).
+- `energy(τ) = u -> ∫(…)dΩ + …`: the total potential energy of the model whose first variation is `res(τ)`, i.e.
+  the stored energy of every subdomain (`energy(model, km, u, dΩ)` of `WeakForms`) plus the regularisation terms;
+  the driver adds the work of the Neumann loads. It is the energy of the Armijo line search
+  (`InjectivityLS(armijo = true)`), for minimisation problems only.
+- `tangent_switch`: the `TangentSwitch` shared by the `HessianRegularization` wrappers of the models in `jac`,
+  which the hybrid Newton (`HybridTangent`) flips between the consistent and the projected tangent.
+
+`on_converged(xh, xh⁻)` is called after every converged load step, after the post-processing and before `xh⁻`
+takes the new state, with the FE functions `xh` and `xh⁻` of the model; never after a failed attempt. It is the
+place to update the internal variables of the material (`update_state!`), as the hook of the same name of
+`TransientModel`. It needs `xh⁻` on a trial space of its own: on the space of `xh` it would hold the Dirichlet
+values of the new step, not those of the previous one.
+
+```julia
+Un  = TrialFESpace(V, D_bc, 0.0)
+unh = FEFunction(Un, zero_free_values(Un))
+m = StaticNonlinearModel(res, jac, U, V, D_bc; nls, xh=uh, xh⁻=unh,
+                         on_converged=(xh, xh⁻) -> update_state!(cons_model, A, F∘∇(xh)', F∘∇(xh⁻)'))
+```
+
 ## Solvers for large problems
 
 `NewtonRaphson` accepts any Gridap `LinearSolver`. Beyond ~100k degrees of freedom in 3D the LU factorisation
