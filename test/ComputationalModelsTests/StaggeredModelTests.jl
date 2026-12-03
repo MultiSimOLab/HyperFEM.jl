@@ -233,10 +233,12 @@ end
   s = em_staggered(p)
   stages = Tuple{Float64,Float64}[]
   steps = Tuple{Float64,Float64,Int}[]
+  post = PostProcessor(_ -> nothing, s.sm)
   _, flag = @test_logs (:warn, r"bisection performed") match_mode = :any begin
     solve!(s.sm; stepping=StaggeredStepping(; nsteps=1, max_substeps=K, coupling_tol=1e-8, maxbisec=4, grow=2.0, easy=K),
            kargsolve=s.args, verbose=false,
-           presolver=(τ, Δτ) -> push!(stages, (τ, Δτ)), on_step=(τ, Δτ, nsub) -> push!(steps, (τ, Δτ, nsub)))
+           presolver=(τ, Δτ) -> push!(stages, (τ, Δτ)), on_step=(τ, Δτ, nsub) -> push!(steps, (τ, Δτ, nsub)),
+           post)
   end
   @test flag == 1
   eu, eφ = errors(s, ref)
@@ -245,6 +247,7 @@ end
   @info "staggered EM block: adaptive from Δτ0 = 1 with $K passes at most: steps $(log.τ), passes $(log.nsub), bisections $(log.nbisect)"
   @test log.nbisect_total ≥ 1 && log.τ[end] ≈ 1.0 && num_steps(log) ≥ 2
   @test sum(log.nbisect) == log.nbisect_total && all(≤(K), log.nsub)
+  @test post.Λ == log.τ                                    # the post-processor sees the accepted steps only
   # the presolver saw the rejected attempt (0, 1), then the halved increment from the same stage; every attempt
   # starts at the last accepted stage and the last one ends at τ = 1
   @test stages[1] == (0.0, 1.0) && stages[2] == (0.0, 0.5)
