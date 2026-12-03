@@ -136,6 +136,11 @@ export get_assemblers
 export get_trial_space
 export get_test_space
 
+include("FieldWriters.jl")
+export FieldWriter
+export write_fields
+public FieldNode, plan_field, field_key, node_values!, field_cells, NotFast
+
 include("PostProcessors.jl")
 export PostProcessor
 export vtk_save

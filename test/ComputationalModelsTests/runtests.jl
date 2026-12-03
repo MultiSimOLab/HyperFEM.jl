@@ -9,6 +9,10 @@ using Test
   end
 
   @time begin
+    include("FieldWritersTests.jl")
+  end
+
+  @time begin
     include("BoundaryConditionsTests.jl")
   end
 
