@@ -87,4 +87,28 @@ end
     close(w)
   end
 
+
+  @testset "Asynchronous writes" begin
+    model = CartesianDiscreteModel((0, 1, 0, 1), (8, 8))
+    Ω = Triangulation(model)
+    V = FESpace(model, ReferenceFE(lagrangian, VectorValue{2,Float64}, 1); conformity=:H1)
+    u = interpolate_everywhere(x -> VectorValue(x[1], x[2]^2), V)
+    dir = mktempdir()
+    s = FieldWriter(Ω, joinpath(dir, "s"))
+    a = FieldWriter(Ω, joinpath(dir, "a"); async=true, maxpending=1)
+    for k in 1:3                                    # the dofs change right after each call: the values were copied
+      write_fields(s, k, "u" => u; index=k)
+      write_fields(a, k, "u" => u; index=k)
+      get_free_dof_values(u) .*= 2
+    end
+    close(a)
+    @test all(k -> read(joinpath(dir, "s_000$k.vtu")) == read(joinpath(dir, "a_000$k.vtu")), 1:3)
+    # the error of a write in the task is thrown by the next call (here, a collection that rejects the time)
+    b = FieldWriter(Ω, joinpath(dir, "b"); async=true, collection=Dict{Int,String}())
+    write_fields(b, 0.5, "u" => u)
+    wait_err = try wait(b); nothing catch e; e end
+    @test wait_err isa InexactError
+    close(b)
+  end
+
 end
