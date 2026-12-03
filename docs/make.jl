@@ -87,6 +87,7 @@ makedocs(
     "Load stepping and solvers" => "solvers.md",
     "Staggered models" => "staggered.md",
     "Time integration" => "transient.md",
+    "Output" => "output.md",
     "Tensor algebra" => "tensor_algebra.md",
     "API reference" => "api.md"     # Inject the docstrings from the code
   ],
