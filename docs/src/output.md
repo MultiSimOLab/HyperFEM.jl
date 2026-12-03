@@ -107,12 +107,16 @@ close(w)
 
 ## Staggered models
 
-The post-processor of an inner model of a `StaggeredModel` starts again in every pass. Write the output per step
-from `on_step` of `solve!(::StaggeredModel)`, with a writer of the user:
+A post-processor of the `StaggeredModel` itself is called after every accepted step, at its stage τ; the state is
+the tuple of fields:
 
 ```julia
-w = FieldWriter(Ω, joinpath(simdir, "run"))
-on_step = (τ, Δτ, n) -> write_fields(w, τ, "u" => uh, "φ" => φh)
-solve!(staggered_model; stepping, on_step)
-close(w)
+post = PostProcessor(staggered_model; filepath=simdir, when=(Every(5), At(1.0))) do post
+  uh, φh = get_state(post)
+  write_step(post, Ω, "u" => uh, "φ" => φh)
+end
+solve!(staggered_model; stepping, kargsolve, post)
 ```
+
+The post-processors of the inner models run in every pass, also in the passes of a rejected step: they are not
+the place for output per step.

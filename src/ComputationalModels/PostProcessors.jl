@@ -152,7 +152,7 @@ Calls `f(post)` after every converged step of `solve!(model; post)`; a `NamedTup
 time) of the step. With `filepath`, [`write_step`](@ref) writes fields at the steps selected by `when` (`Every`,
 `At`) with the options `writer` of [`FieldWriter`](@ref) (`format`, `precision`, `compress`, `async`, `maxpending`),
 and `get_pvd(post)` is the ParaView collection `<filepath>/<name>.pvd`. `PostProcessor()` does nothing. Inside a
-`StaggeredModel`, the post-processor of an inner model starts again in every pass (output per step: `on_step`).
+`StaggeredModel`, give the post-processor to its `solve!`: those of the inner models run in every pass.
 """
 struct PostProcessor{M,F} <: AbstractPostProcessor
   model::M

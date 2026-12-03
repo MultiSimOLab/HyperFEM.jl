@@ -476,7 +476,7 @@ _call(f, args...) = (f(args...); nothing)
 
 """
     solve!(m::StaggeredModel; stepping, kargsolve, presolver=nothing, evolτ, verbose=true,
-           on_substep=nothing, on_step=nothing) -> (x⁺, flagconv)
+           on_substep=nothing, on_step=nothing, post=PostProcessor()) -> (x⁺, flagconv)
 
 Staggered solve of the fields of `m` over the stage τ ∈ [0, 1], controlled by `stepping` (a
 [`StaggeredStepping`](@ref), or the `NamedTuple` `(nsteps = …, nsubsteps = …, maxbisec = …)` of the fixed
@@ -496,8 +496,10 @@ Hooks, all optional (`nothing`: no call):
 - `on_step(τ, Δτ, nsub)`, after every accepted step, with the stage reached, the increment of the next
   step and the passes of the step.
 
+`post` (a [`PostProcessor`](@ref) of `m`) is called after every accepted step, at its stage τ, before `on_step`
+(in the fixed loop also after a step whose inner solve failed, reported by `flagconv`).
 The post-processors and hooks of the inner models run inside every pass, also in the passes of a step that is
-rejected afterwards; output per accepted step belongs in `on_step`. The `state_updater` (and `on_converged`) of an
+rejected afterwards; output per accepted step belongs in `post`. The `state_updater` (and `on_converged`) of an
 inner model sees the state of the previous pass as `xh⁻`, so it cannot update internal variables per accepted step.
 """
 function solve!(m::StaggeredModel;
@@ -507,7 +509,8 @@ function solve!(m::StaggeredModel;
     verbose=true,
     kargsolve=ntuple(_ -> (;), length(m.compmodels)),
     on_substep=nothing,
-    on_step=nothing)
+    on_step=nothing,
+    post=_NO_POST)
 
     N = length(m.compmodels)
     length(kargsolve) == N || error("HyperFEM: `kargsolve` has $(length(kargsolve)) entries for $N models")
@@ -518,27 +521,33 @@ function solve!(m::StaggeredModel;
     log = reset!(m.log)
     c = m.caches
 
-    set_dirichlet0!(m)
-    foreach(copyto!, c.xₙ, c.x⁺)
+    reset!(post)
+    try
+        set_dirichlet0!(m)
+        foreach(copyto!, c.xₙ, c.x⁺)
 
-    flagconv = 1
-    st = StaggeredStep(s)
-    t_run = time()
-    staggered_header(v, s)
-    while !finished(st, s)
-        ok = step!(m, st, s, relax, states; presolver, evolτ, kargsolve, on_substep, on_step, verbose=v)
-        if fixed_loop(s)
-            ok || (flagconv = 0)
-        elseif st.nbisect > s.maxbisec
-            @warn "Maximum number of bisections reached"
-            flagconv = 0
-            break
+        flagconv = 1
+        st = StaggeredStep(s)
+        t_run = time()
+        staggered_header(v, s)
+        while !finished(st, s)
+            ok = step!(m, st, s, relax, states; presolver, evolτ, kargsolve, on_substep, on_step, post, verbose=v)
+            if fixed_loop(s)
+                ok || (flagconv = 0)
+            elseif st.nbisect > s.maxbisec
+                @warn "Maximum number of bisections reached"
+                flagconv = 0
+                break
+            end
         end
-    end
-    log.t_solve = time() - t_run
-    staggered_summary(v, st, log)
+        log.t_solve = time() - t_run
+        staggered_summary(v, st, log)
+        vtk_save(post)
 
-    return c.x⁺, flagconv
+        return c.x⁺, flagconv
+    finally
+        _close_writers(post; quiet=true)     # on failure or interruption (no-op after vtk_save)
+    end
 end
 
 # Dirichlet values at the start of the loop (load 0, stage 0), as in earlier versions
@@ -559,7 +568,7 @@ and (with a tolerance) the coupling converged. `relaxations` is the tuple of `Re
 the fields. See [`solve!`](@ref) for the keywords.
 """
 function step!(m::StaggeredModel, st::StaggeredStep, s::StaggeredStepping, relax::Tuple, states::Tuple=map(relaxation_state, relax, m.caches.x⁺);
-    presolver=nothing, evolτ=identity, kargsolve, on_substep=nothing, on_step=nothing, verbose::Int=0)
+    presolver=nothing, evolτ=identity, kargsolve, on_substep=nothing, on_step=nothing, post=_NO_POST, verbose::Int=0)
 
     c = m.caches
     w = c.work
@@ -615,6 +624,7 @@ function step!(m::StaggeredModel, st::StaggeredStep, s::StaggeredStepping, relax
         st.Δτ = Δτnext
         foreach(copyto!, c.xₙ, c.x⁺)
         foreach(accept_step!, relax, states)
+        post(st.τ)
         _call(on_step, st.τ, st.Δτ, nsub)
     else
         staggered_row(verbose, st.nsteps + 1, τ⁺raw, Δτ, nsub, w.err, w.ω, false, false, t)

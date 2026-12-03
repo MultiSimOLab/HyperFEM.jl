@@ -43,7 +43,7 @@ each (one, by default) the increment grows by `grow`, up to `Δτmax` (the initi
 the coupling is stiffer than a field's own stiffness, where the passes oscillate and no scalar factor converges),
 or a tuple with one of them per field; the factor of a field whose model has an `injectivity` measure and an
 `InjectivityLS` is cut so that the relaxed state does not invert elements. The post-processors of the inner
-models run inside every pass; output per accepted step belongs in `on_step`.
+models run inside every pass; output per accepted step belongs in the `post` of `solve!` (see [Output](output.md)).
 
 ## Fields of other problems: `Coupling`, `StageBlend` and `Transfer`
 
