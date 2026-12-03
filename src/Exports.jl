@@ -196,7 +196,6 @@ end
 @publish ComputationalModels  LoadStep
 @publish ComputationalModels  step!
 @publish ComputationalModels  dirichlet_preconditioning!
-@publish ComputationalModels  GmshDiscreteModel
 @publish ComputationalModels  FieldWriter
 @publish ComputationalModels  write_fields
 @publish ComputationalModels  PostProcessor
