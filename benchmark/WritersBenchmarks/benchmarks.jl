@@ -11,8 +11,8 @@ function writer_case(partition, format; slow=false)
   w = FieldWriter(Ω, joinpath(mktempdir(), "w"); format)
   fields = slow ? ("u" => uh, "g" => ∇(uh)) : ("u" => uh, "rho" => ρh)
   t = Ref(0.0)
-  write_fields(w, (t[] += 1), fields...)                 # first write: plans and file
-  () -> write_fields(w, (t[] += 1), fields...)
+  write_fields(w, (t[] += 1), fields...; index=1)        # first write: plans and file
+  () -> write_fields(w, (t[] += 1), fields...; index=1)   # VTU: the same file every time
 end
 
 SUITE["Writers"] = BenchmarkGroup(["2D", "3D"])
@@ -20,8 +20,8 @@ SUITE["Writers"]["2D"] = BenchmarkGroup()
 SUITE["Writers"]["3D"] = BenchmarkGroup()
 for (dim, partition) in (("2D", (150, 50)), ("3D", (40, 40, 40))), format in (:vtu, :vtkhdf)
   f = writer_case(partition, format)
-  SUITE["Writers"][dim][string(format)] = @benchmarkable $f() evals = 1
+  SUITE["Writers"][dim][string(format)] = @benchmarkable $f() evals = 1 samples = 100   # VTKHDF grows
 end
 let f = writer_case((40, 40, 40), :vtu; slow=true)
-  SUITE["Writers"]["3D"]["slow path"] = @benchmarkable $f() evals = 1
+  SUITE["Writers"]["3D"]["slow path"] = @benchmarkable $f() evals = 1 samples = 100
 end

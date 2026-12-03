@@ -401,7 +401,7 @@ Writes fields on `Ω` (one cell type, cells of the dimension of the space) with 
 `<base>_<index>.vtu` per step (added to `collection` as `collection[t] = file`, e.g. `get_pvd(post)`), or every step in
 `<base>.vtkhdf` (`format = :vtkhdf`, needs `using HDF5`; `resume_upto = t` keeps the steps up to `t` and appends).
 FE functions and pointwise operations on them are read from their dofs; other fields are averaged at the vertices
-(with a warning). `precision = Float32` halves the files; `compress` uses zlib. With `async` a task writes the files
+(with a warning). `precision = Float32` gives smaller files; `compress` uses zlib. With `async` a task writes the files
 (the error of a write is thrown by the next call; at most `maxpending` steps queued). `close(w)` when done.
 """
 mutable struct FieldWriter{R,T<:Triangulation,M<:WriterMesh,S,Q<:Union{Nothing,_Queue{R}}}

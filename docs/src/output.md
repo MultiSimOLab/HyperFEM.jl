@@ -7,7 +7,7 @@ The results of a simulation are written from its post-processor: a function call
 ```julia
 post = PostProcessor(comp_model; filepath="results/stretch", name="stretch", when=(Every(5), At(1.0))) do post
   uh = get_state(post)
-  write_step(post, Ω, "u" => uh, "J" => J∘F∘∇(uh)')
+  write_step(post, Ω, "u" => uh, "J" => J∘F∘∇(uh)')   # J: slow path, with a warning (see below)
   (; ux = component_LInf(uh, :x))           # a NamedTuple is kept: get_history(post).ux
 end
 solve!(comp_model; stepping=(nsteps=20, maxbisec=10), post)
@@ -38,7 +38,8 @@ post = PostProcessor(comp_model; filepath=simdir, when=Every(10)) do post
 end
 ```
 
-A new schedule is a subtype of `WriteSchedule` with a method of `due(s, post)`.
+A new schedule is a subtype of `HyperFEM.ComputationalModels.WriteSchedule` with a method of
+`HyperFEM.ComputationalModels.due(s, post)`.
 
 ## What is written, and how fast
 
@@ -54,7 +55,8 @@ with a warning the first time: correct for continuous fields, an average of the 
 discontinuous ones. To write it exactly, project it first (`interpolate_L2_field`, `L2_projection`); internal
 variables (`CellState`, `KernelState`) must be projected too.
 
-Measured per step on an Apple M5 Max (Julia 1.13, 4 threads), three fields (P0, projected P1, P1 vector; issue #257):
+Measured per step with this writer (in HyperShape, issue #257; the same figures within 20 % here) on an Apple M5
+Max (Julia 1.13, 4 threads), three fields (P0, projected P1, P1 vector):
 
 | | 150×50 quadrilaterals | 64^3 hexahedra |
 |---|---|---|
@@ -67,8 +69,10 @@ Measured per step on an Apple M5 Max (Julia 1.13, 4 threads), three fields (P0, 
 `PostProcessor(...; writer=(; format, precision, compress, async, maxpending))`:
 
 - `format = :vtu` (default; one file per step) or `:vtkhdf`: every step in one file `<name>.vtkhdf` with the mesh
-  written once, read by ParaView 5.12 or later. It needs `using HDF5`, and the same fields at every step.
-- `precision = Float32` halves the files (the points stay in Float64).
+  written once, read by ParaView 5.12 or later. It needs `using HDF5` (without it, the first written step fails),
+  and the same fields at every step.
+- `precision = Float32` writes the values in single precision (the points stay in Float64): about 40 % smaller
+  VTKHDF files, 15 % smaller VTU files.
 - `compress = true` (zlib): smaller files, slower writes.
 - `async = true`: another task writes the files while the run goes on; `maxpending` steps at most are queued. It
   pays with compression or large 3D meshes. Without them it saves under 1 ms per written step (measured with the
@@ -86,7 +90,8 @@ write_step(post, Ωv, "φ" => φh; name="vacuum")
 ```
 
 A writer built by the user, with its own options or folder, follows the schedule of the post-processor
-(`write_step(post, w, "u" => uh)`, with `w = FieldWriter(Ω, base; ...)`), and is closed by the user (`close(w)`). A
+(`write_step(post, w, "u" => uh)`, with `w = FieldWriter(Ω, base; collection=get_pvd(post))` to list its files in
+the `.pvd`); it writes only when the post-processor has a `filepath`, and is closed by the user (`close(w)`). A
 file written by any other means is added to the collection with `get_pvd(post)[get_time(post)] = file` (or
 `= createvtk(Ω, file; cellfields=...)` for a field the writer does not support, such as a boundary).
 
@@ -103,4 +108,11 @@ close(w)
 ## Staggered models
 
 The post-processor of an inner model of a `StaggeredModel` starts again in every pass. Write the output per step
-from `on_step` of `solve!(::StaggeredModel)`.
+from `on_step` of `solve!(::StaggeredModel)`, with a writer of the user:
+
+```julia
+w = FieldWriter(Ω, joinpath(simdir, "run"))
+on_step = (τ, Δτ, n) -> write_fields(w, τ, "u" => uh, "φ" => φh)
+solve!(staggered_model; stepping, on_step)
+close(w)
+```
