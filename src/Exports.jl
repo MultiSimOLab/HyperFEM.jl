@@ -31,12 +31,15 @@ end
 @publish Backends as_backend
 @publish PhysicalModels PhysicalModel
 @publish PhysicalModels Elasto
+@publish PhysicalModels IsoElastic
+@publish PhysicalModels AnisoElastic
 @publish PhysicalModels ViscoElastic
 
 @publish PhysicalModels LinearElasticity3D
 @publish PhysicalModels LinearElasticity2D
 @publish PhysicalModels Yeoh3D
 @publish PhysicalModels Gent2D
+@publish PhysicalModels Gent3D
 @publish PhysicalModels NeoHookean3D
 @publish PhysicalModels IsochoricNeoHookean3D
 @publish PhysicalModels IncompressibleNeoHookean3D
@@ -120,7 +123,8 @@ end
 
 @publish PhysicalModels CellState      # reexport form Gridap
 @publish PhysicalModels update_state!  # reexport from Gridap
-@publish PhysicalModels initialize_state
+@publish PhysicalModels initial_state
+@publish PhysicalModels initialize_state  # deprecated
 @publish PhysicalModels return_mapping
 @publish PhysicalModels update_time_step!
 
@@ -192,9 +196,18 @@ end
 @publish ComputationalModels  LoadStep
 @publish ComputationalModels  step!
 @publish ComputationalModels  dirichlet_preconditioning!
+@publish ComputationalModels  FieldWriter
+@publish ComputationalModels  write_fields
 @publish ComputationalModels  PostProcessor
 @publish ComputationalModels  vtk_save
 @publish ComputationalModels  get_pvd
+@publish ComputationalModels  get_step
+@publish ComputationalModels  get_time
+@publish ComputationalModels  get_history
+@publish ComputationalModels  write_step
+@publish ComputationalModels  is_write_step
+@publish ComputationalModels  Every
+@publish ComputationalModels  At
 @publish ComputationalModels  StaggeredModel
 @publish ComputationalModels  StaggeredStepping
 @publish ComputationalModels  StaggeredLog

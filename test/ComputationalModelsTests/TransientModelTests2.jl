@@ -105,23 +105,26 @@ end
   # continues with the halved increment and the trajectory is a legitimate one (different steps)
   snap = Dict{Symbol,Any}()
   # the internal-variable hook: called once per accepted step (never on a failed attempt), after the
-  # post-processing, with the new state and the state of the previous step
-  calls = Ref(0); prev = Ref(0.0); seen_by_post = Ref(0)
-  internal = (uh, unh) -> (calls[] += 1; prev[] = norm(get_free_dof_values(unh)); nothing)
-  m = TransientModel(res, jac, U, V, bc; scheme=Newmark(), mass, nls=FailAtT(nls(), [3]), internal)
-  post = PostProcessor(m, _ -> (seen_by_post[] = calls[]); is_vtk=false, filepath=mktempdir())
+  # post-processing, with the new state and the state of the previous step; the loop hook `on_converged`
+  # of step!/solve! likewise, after it
+  calls = Ref(0); prev = Ref(0.0); seen_by_post = Ref(0); conv = Ref(0); seen_by_conv = Ref(0)
+  on_converged = (uh, unh) -> (conv[] += 1; seen_by_conv[] = calls[]; nothing)
+  state_updater = (uh, unh) -> (calls[] += 1; prev[] = norm(get_free_dof_values(unh)); nothing)
+  m = TransientModel(res, jac, U, V, bc; scheme=Newmark(), mass, nls=FailAtT(nls(), [3]), state_updater)
+  post = PostProcessor(_ -> (seen_by_post[] = calls[]), m)
   st = TimeStep(TimeStepping(; Δt=t_end / 5, t_end))
   stepping = TimeStepping(; Δt=t_end / 5, t_end, maxbisec=3)
   initialize!(m, st)
-  ok1 = step!(m, st, stepping; post)
+  ok1 = step!(m, st, stepping; post, on_converged)
   x1 = norm(m.caches.x)
-  ok2 = step!(m, st, stepping; post)
+  ok2 = step!(m, st, stepping; post, on_converged)
   @test ok1 && ok2
   @test calls[] == 2 && prev[] == x1 && seen_by_post[] == 1
+  @test conv[] == 2 && seen_by_conv[] == 2
   snap[:x] = copy(m.caches.x); snap[:v] = copy(m.hist.vn); snap[:a] = copy(m.hist.an); snap[:t] = st.t
   snap[:gd] = copy(get_dirichlet_dof_values(U)); snap[:gdn] = deepcopy(m.hist.gdn); snap[:vdn] = deepcopy(m.hist.vdn)
-  ok = @test_logs (:warn, "Bisection performed!") step!(m, st, stepping; post)
-  @test !ok && calls[] == 2
+  ok = @test_logs (:warn, "Bisection performed!") step!(m, st, stepping; post, on_converged)
+  @test !ok && calls[] == 2 && conv[] == 2
   @test m.caches.x == snap[:x] && m.hist.vn == snap[:v] && m.hist.an == snap[:a] && st.t == snap[:t]
   @test get_dirichlet_dof_values(U) == snap[:gd] && m.hist.gdn == snap[:gdn] && m.hist.vdn == snap[:vdn]
   @test st.Δt == t_end / 10 && st.nbisect == 1
@@ -167,7 +170,7 @@ end
   # exact output times
   ts = Float64[]
   m3 = TransientModel(res, jac, U, V, bc; scheme=Newmark(), mass, nls=nls())
-  post = PostProcessor(m3, post -> push!(ts, post.Λ[post.iter]); is_vtk=false, filepath=mktempdir())
+  post = PostProcessor(post -> push!(ts, get_time(post)), m3)
   solve!(m3; stepping=TimeStepping(; Δt=0.3, t_end=1.0, tstops=[0.5, 0.75]), post)
   @test 0.5 in ts && 0.75 in ts && ts[end] == 1.0
   # allocations of a stage (the forms built, the residual and the tangent assembled): the capture of the
@@ -386,7 +389,7 @@ end
   for rtol in (1e-2, 1e-3, 1e-4)
     ts = Float64[]
     m = heat_model(fsmooth)
-    post = PostProcessor(m, p -> push!(ts, p.Λ[end]); is_vtk=false, filepath=mktempdir())
+    post = PostProcessor(p -> push!(ts, get_time(p)), m)
     x, flag = solve!(m; stepping=AdaptiveStepping(; Δt=0.05, t_end, rtol, atol=1e-10), post)
     @test flag == 1
     push!(errs, norm(copy(x) - xref) / norm(xref)); push!(nsteps, length(ts))
@@ -399,7 +402,7 @@ end
   fpeak(t) = 20.0 * exp(-((t - 0.5) / 0.03)^2)
   ts = Float64[]
   m = heat_model(fpeak)
-  post = PostProcessor(m, p -> push!(ts, p.Λ[end]); is_vtk=false, filepath=mktempdir())
+  post = PostProcessor(p -> push!(ts, get_time(p)), m)
   x, flag = solve!(m; stepping=AdaptiveStepping(; Δt=0.05, t_end, rtol=1e-4, atol=1e-10), post)
   @test flag == 1
   Δts = diff(vcat(0.0, ts))

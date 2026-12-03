@@ -41,6 +41,8 @@ export FourthOrderTensorValue
 
 # Products in index notation (see Operations.jl)
 export (⊗ᵢₖʲ), (⊗ᵢₖʲˡ), (⊗ᵢₗʲᵏ), (⊗ᵢₘʲᵐᵏˡ)
+export var"'ᵏⁱʲ", var"'ʲᵏⁱ"  # transposes of third-order tensors
+export var"'ᵏˡⁱʲ"  # major transpose of fourth-order tensors
 
 export ×ᵢ⁴
 export IIsym
@@ -49,6 +51,7 @@ export I3D
 export 𝕀2D
 export 𝕀3D
 export Id
+export 𝕀d
 
 export push_forward_C_to_F
 export regularize_hessian

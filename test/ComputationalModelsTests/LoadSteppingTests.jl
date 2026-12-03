@@ -73,7 +73,7 @@ HyperFEM.ComputationalModels.nls_iterations(s::FailAt) = HyperFEM.ComputationalM
     p = drivers_test_problem()
     m = StaticNonlinearModel(p.res, p.jac, p.U, p.V, p.bc; nls=FailAt(nls(), fails))
     Λs = Float64[]
-    post = PostProcessor(m, post -> push!(Λs, post.Λ[post.iter]); is_vtk=false, filepath=mktempdir())
+    post = PostProcessor(post -> push!(Λs, get_time(post)), m)
     x, flag = @test_logs min_level = Logging.Error solve!(m; stepping, post)
     Λs, flag
   end
@@ -164,4 +164,29 @@ HyperFEM.Solvers.update_cellstate!(::ZeroStepLS, xh, dxh) = 0.0
   nls0 = NewtonRaphson(LUSolver(); maxiter=20, atol=1e-12, rtol=1e-12, verbose=0, linesearch=ZeroStepLS())
   m0 = StaticNonlinearModel(p.res, p.jac, p.U, p.V, p.bc; nls=nls0)
   @test_throws ErrorException solve!(m0; stepping=(nsteps=2, maxbisec=0), ProjectDirichlet=true)
+end
+
+@testset "write_step: accepted steps, named by step, with the schedule; output finished on failure" begin
+  nls() = NewtonRaphson(LUSolver(); maxiter=20, atol=1e-12, rtol=1e-12, verbose=0)
+  pvd_times(file) = [parse(Float64, m[1]) for m in eachmatch(r"timestep=\"([^\"]+)\"", read(file, String))]
+  # the first attempt fails: 8 steps of 0.125; Every(3) writes steps 3 and 6, At(1.0) the last one
+  p = drivers_test_problem()
+  m = StaticNonlinearModel(p.res, p.jac, p.U, p.V, p.bc; nls=FailAt(nls(), [1]))
+  Ω, dir = get_triangulation(p.U), mktempdir()
+  post = PostProcessor(post -> write_step(post, Ω, "u" => get_state(post)), m; filepath=dir, name="r",
+                       when=(Every(3), At(1.0)))
+  @test_logs min_level = Logging.Error solve!(m; stepping=LoadStepping(nsteps=4, maxbisec=1), post)
+  @test sort(readdir(dir)) == ["r.pvd", "r_0003.vtu", "r_0006.vtu", "r_0008.vtu"]
+  @test pvd_times(joinpath(dir, "r.pvd")) == post.Λ[[3, 6, 8]] == [0.375, 0.75, 1.0]
+  # a failure in the callback: the error goes out and the files written before it are complete (asynchronous writes)
+  p = drivers_test_problem()
+  m = StaticNonlinearModel(p.res, p.jac, p.U, p.V, p.bc; nls=nls())
+  Ω, dir = get_triangulation(p.U), mktempdir()
+  post = PostProcessor(m; filepath=dir, name="f", writer=(; async=true)) do post
+    write_step(post, Ω, "u" => get_state(post))
+    get_step(post) == 3 && error("stop")
+  end
+  @test_throws ErrorException solve!(m; stepping=(nsteps=4, maxbisec=0), post)
+  @test length(pvd_times(joinpath(dir, "f.pvd"))) == 3 &&
+        all(k -> endswith(rstrip(read(joinpath(dir, "f_000$k.vtu"), String)), "</VTKFile>"), 1:3)
 end

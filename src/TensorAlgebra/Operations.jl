@@ -64,6 +64,13 @@ end
 @inline Gridap.TensorValues.double_contraction(H::FourthOrderTensorValue{D}, G::FourthOrderTensorValue{D}) where {D} =
   einstein_sum(Val((:i, :j, :m, :n)), Val((:m, :n, :k, :l)), H, G)
 
+# Inner product (full contraction) of third- and fourth-order tensors: Gridap's generic fallback
+# (`contracted_product`) allocates.
+@inline @generated function Gridap.TensorValues.inner(A::HighOrderTensorValue{S,TA,N,L}, B::HighOrderTensorValue{S,TB,N,L}) where {S,TA,TB,N,L}
+  terms = [:(A.data[$i] * B.data[$i]) for i in 1:L]
+  reduce((x, y) -> :($x + $y), terms)
+end
+
 
 # =====================
 # Products in index notation
@@ -106,28 +113,53 @@ Contraction of the second index of `A` with the second index of `H`: `R[i,j,k,l]
 # Gridap returns the tensor unchanged.
 
 """
-    transpose(W::ThirdOrderTensorValue{D,D,D})
+    W'ᵏⁱʲ
 
-Transpose of a third-order tensor in the sense `x·W·y·z = y·Wᵀ·z·x` for all `x,y,z`,
-i.e. the cyclic index shift `Wᵀ[i,j,k] = W[k,i,j]`. Applied twice, it is not the identity.
+Transpose of a third-order tensor by cyclic index shift, `W'ᵏⁱʲ[i,j,k] = W[k,i,j]`,
+such that `W⋅x⋅y⋅z = W'ᵏⁱʲ⋅z⋅x⋅y` for all `x,y,z`. It is the inverse of [`W'ʲᵏⁱ`](@ref),
+applying it three times gives the identity.
+`Gridap.permutedims(W, (2,3,1))` uses the inverse permutation, `invperm((3,1,2))`.
 """
-@inline Base.transpose(W::ThirdOrderTensorValue{D,D,D}) where {D} = permutedims(W, Val((2, 3, 1)))
+var"'ᵏⁱʲ"(W::ThirdOrderTensorValue{D,D,D}) where {D} = permutedims(W, Val((2, 3, 1)))
 
 """
-    transpose(H::FourthOrderTensorValue)
+    W'ʲᵏⁱ
 
-Major transpose of a fourth-order tensor, `Hᵀ[i,j,k,l] = H[k,l,i,j]`, such that `A ⊙ (Hᵀ ⋅² B) = B ⊙ (H ⋅² A)`.
+Transpose of a third-order tensor by cyclic index shift, `W'ʲᵏⁱ[i,j,k] = W[j,k,i]`,
+such that `W⋅x⋅y⋅z = W'ʲᵏⁱ⋅y⋅z⋅x` for all `x,y,z`. It is the inverse of [`W'ᵏⁱʲ`](@ref),
+applying it three times gives the identity.
+`Gridap.permutedims(W, (3,1,2))` uses the inverse permutation, `invperm((2,3,1))`.
 """
-@inline @generated function Base.transpose(H::FourthOrderTensorValue{D}) where {D}
-  components = [component(:tH, (k, l, i, j), D) for l in 1:D for k in 1:D for j in 1:D for i in 1:D]
-  quote
-    tH = Tuple(H)
-    $(tensor_type(4, D, eltype(H)))(($(components...),))
-  end
+var"'ʲᵏⁱ"(W::ThirdOrderTensorValue{D,D,D}) where {D} = permutedims(W, Val((3, 1, 2)))
+
+# Deprecated: type piracy of Base on a Gridap type.
+function Base.transpose(W::ThirdOrderTensorValue{D,D,D}) where {D}
+  Base.depwarn("`transpose(W::ThirdOrderTensorValue)` is deprecated, use `W'ᵏⁱʲ` instead.", :transpose)
+  W'ᵏⁱʲ
+end
+function Base.adjoint(W::ThirdOrderTensorValue{D,D,D,<:Real}) where {D}
+  Base.depwarn("`W'` for a `ThirdOrderTensorValue` is deprecated, use `W'ᵏⁱʲ` instead.", :adjoint)
+  W'ᵏⁱʲ
 end
 
-@inline Base.adjoint(W::ThirdOrderTensorValue{D,D,D,<:Real}) where {D} = transpose(W)
-@inline Base.adjoint(H::FourthOrderTensorValue{D,<:Real}) where {D} = transpose(H)
+"""
+    H'ᵏˡⁱʲ
+
+Major transpose of a fourth-order tensor, `H'ᵏˡⁱʲ[i,j,k,l] = H[k,l,i,j]`,
+such that `A ⊙ (H'ᵏˡⁱʲ ⋅² B) = B ⊙ (H ⋅² A)` for all `A,B`. It is its own inverse, and
+the transpose of the corresponding D²×D² matrix.
+"""
+var"'ᵏˡⁱʲ"(H::FourthOrderTensorValue{D}) where {D} = permutedims(H, Val((3, 4, 1, 2)))
+
+# Deprecated: type piracy of Base on a Gridap type.
+function Base.transpose(H::FourthOrderTensorValue{D}) where {D}
+  Base.depwarn("`transpose(H::FourthOrderTensorValue)` is deprecated, use `H'ᵏˡⁱʲ` instead.", :transpose)
+  H'ᵏˡⁱʲ
+end
+function Base.adjoint(H::FourthOrderTensorValue{D,<:Real}) where {D}
+  Base.depwarn("`H'` for a `FourthOrderTensorValue` is deprecated, use `H'ᵏˡⁱʲ` instead.", :adjoint)
+  H'ᵏˡⁱʲ
+end
 
 
 # =====================
@@ -176,7 +208,7 @@ end
 """
     push_forward_C_to_F(F::TensorValue{D,D}, H::FourthOrderTensorValue{D})::FourthOrderTensorValue{D}
 
-Assumming `C` is symmetric, compute directly `0.5 * DCDF' · H · DCDF` without
+Assumming `C` is symmetric, compute directly `0.5 * DCDF'ᵏˡⁱʲ ⋅² H ⋅² DCDF` without
 computing the 4th order tensor `DCDF`:
 
     R[i,j,k,l] = Σmn ½ F[i,m] F[k,n] (H[m,j,n,l] + H[m,j,l,n] + H[j,m,n,l] + H[j,m,l,n])

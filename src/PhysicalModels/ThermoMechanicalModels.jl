@@ -3,16 +3,12 @@
 # Common functions
 # ===================
 
-function Gridap.CellData.CellState(obj::ThermoMechano, args...; kwargs...)
-  CellState(obj.mechano, args...; kwargs...)
+function initial_state(obj::TM) where {TM<:ThermoMechano}
+  initial_state(obj.mechano)
 end
 
-function initialize_state(obj::TM) where {TM<:ThermoMechano}
-  initialize_state(obj.mechano)
-end
-
-function Gridap.CellData.update_state!(obj::TM, state, F, θ, args...; kwargs...) where {TM<:ThermoMechano}
-  update_state!(obj.mechano, state, F, args...; kwargs...)
+function Gridap.CellData.update_state!(obj::TM, state, F, θ, args...) where {TM<:ThermoMechano}
+  update_state!(obj.mechano, state, F, args...)
 end
 
 function update_time_step!(obj::TM, Δt::Float64) where {TM<:ThermoMechano}
@@ -52,8 +48,7 @@ function (obj::ThermalVolumetric)()
   f, df, ddf = obj.law()
   ζr = 1/df(θr)
   ξr = 1/(θr*ζr*ddf(θr))
-  J(F) = det(F)
-  H(F) = cof(F)
+  J, H = det, cof
   ηr(F) = cv0*ξr + 3*α*κr*(J(F) - 1)
   ∂ηr∂J(F) = 3*α*κr
   ∂ηr∂F(F) = ∂ηr∂J(F)*H(F)
@@ -105,7 +100,9 @@ Thermo-mechanical model in the temperature increment `δθ = θ - θr`:
 ```
 
 with `Ψm` the mechanical model, `Ψt` the thermal model (`ThermalModel`, which gives `θr`), `Ψtm` the
-thermo-mechanical coupling and `f` the thermal law (`ThermalLaw`, which gives `f`, `f'` and `f''`). The law must
+thermo-mechanical coupling `Ψtm(F, δθ) = -3α (J² - 1) δθ` (`α` of the thermal model, a stress per unit
+temperature: the thermal expansion coefficient at the reference temperature is `2α/K`, see [`ThermalModel`](@ref)) and `f` the thermal law
+(`ThermalLaw`, which gives `f`, `f'` and `f''`). The law must
 have the same reference temperature as the thermal model. The functor `model()` returns
 `(Ψ, ∂Ψ/∂F, ∂Ψ/∂θ, ∂²Ψ/∂F², ∂²Ψ/∂θ², ∂²Ψ/∂F∂θ, η)` as functions of `(F, δθ)`, with `η = -∂Ψ/∂θ`.
 """
@@ -269,8 +266,7 @@ struct ThermoMech_EntropicPolyconvex{T<:Thermo,M<:Mechano} <: ThermoMechano{T,M}
     ϕ = obj.ϕ
     s = obj.s
 
-    J(F) = det(F)
-    H(F) = det(F) * inv(F)'
+    J, H = det, cof
     I1(F) = tr(F' * F)
     I2(F) = tr(H(F)' * H(F))
     I3(F) = J(F)
@@ -301,8 +297,7 @@ end
 
 
 function _getCoupling(term::Thermo, mec::Mechano)
-  J(F) = det(F)
-  H(F) = det(F) * inv(F)'
+  J, H = det, cof
   ∂Ψtm_∂J(F, δθ) = -6.0 * term.α * J(F) * δθ
   ∂Ψtm_u(F, δθ) = ∂Ψtm_∂J(F, δθ) * H(F)
   ∂Ψtm_θ(F, δθ) = -3.0 * term.α * (J(F)^2.0 - 1.0)

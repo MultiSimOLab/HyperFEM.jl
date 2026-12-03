@@ -1,14 +1,10 @@
 
-function Gridap.CellData.CellState(obj::ThermoElectroMechano, args...; kwargs...)
-  CellState(obj.mechano, args...; kwargs...)
+function initial_state(obj::ThermoElectroMechano)
+  initial_state(obj.mechano)
 end
 
-function initialize_state(obj::ThermoElectroMechano)
-  initialize_state(obj.mechano)
-end
-
-function Gridap.CellData.update_state!(obj::ThermoElectroMechano, state, F, E, θ, args...; kwargs...)
-  update_state!(obj.mechano, state, F, args...; kwargs...)
+function Gridap.CellData.update_state!(obj::ThermoElectroMechano, state, F, E, θ, args...)
+  update_state!(obj.mechano, state, F, args...)
 end
 
 function update_time_step!(obj::ThermoElectroMechano, Δt::Float64)

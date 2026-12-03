@@ -1,9 +1,5 @@
 
 
-# Threshold of the regularisation of ln J (`logreg`): below it, ln J is replaced by its quadratic extension,
-# in the energies and in their derivatives.
-const LOGREG_THRESHOLD = 0.01
-
 # ============================================
 # Volumetric Mechanical models
 # ============================================
@@ -34,8 +30,7 @@ end
 
 function (obj::VolumetricEnergy)()
   λ = obj.λ
-  J(F) = det(F)
-  H(F) = det(F) * inv(F)'
+  J, H = det, cof
   Ψ(F) = (λ / 2.0) * (J(F) - 1)^2
   ∂Ψ_∂J(F) = λ * (J(F) - 1)
   ∂Ψ2_∂J2(F) = λ
@@ -66,8 +61,7 @@ end
 
 function (obj::CoerciveVolumetric)()
   κ = obj.κ
-  J(F) = det(F)
-  H(F) = det(F) * inv(F)'
+  J, H = det, cof
   Ψ(F) = (κ / 4) * (J(F)^2 - 1 - 2logreg(J(F)))
   ∂Ψ_∂J(F) = (κ / 2) * (J(F) - ∂log∂J(J(F)))
   ∂Ψ2_∂J2(F) = (κ / 2) * (1 - ∂∂log∂JJ(J(F)))
@@ -101,18 +95,15 @@ struct LogBarrier <: Volumetric
 end
 
 _lnJ(J) = J > 0 ? log(J) : oftype(J, NaN)
-_∂H∂F(F::TensorValue{2,2}) = _∂H∂F_2D()
-_∂H∂F(F::TensorValue{3,3}) = ×ᵢ⁴(F)
 
 function (obj::LogBarrier)()
   κ, p = obj.κ, obj.p
-  J(F) = det(F)
-  H(F) = det(F) * inv(F)'
+  J, H = det, cof
   Ψ(F) = (κ / (2p)) * _lnJ(J(F))^(2p)
   ∂Ψ_∂J(F) = κ * _lnJ(J(F))^(2p - 1) / J(F)
   ∂Ψ2_∂J2(F) = κ * ((2p - 1) * _lnJ(J(F))^(2p - 2) - _lnJ(J(F))^(2p - 1)) / J(F)^2
   ∂Ψu(F) = ∂Ψ_∂J(F) * H(F)
-  ∂Ψuu(F) = ∂Ψ2_∂J2(F) * (H(F) ⊗ H(F)) + ∂Ψ_∂J(F) * _∂H∂F(F)
+  ∂Ψuu(F) = ∂Ψ2_∂J2(F) * (H(F) ⊗ H(F)) + ∂Ψ_∂J(F) * ∂H∂F(F)
   return (Ψ, ∂Ψu, ∂Ψuu)
 end
 
@@ -161,7 +152,8 @@ struct HessianRegularization{S} <: Mechano
   end
 end
 
-_symmetrize(C) = 0.5 * (C + C')
+_symmetrize(C::TensorValue) = 0.5 * (C + C')
+_symmetrize(C::FourthOrderTensorValue) = 0.5 * (C + C'ᵏˡⁱʲ)
 
 function (obj::HessianRegularization{Nothing})()
   Ψs, ∂Ψs, ∂2Ψs = obj.mechano()
@@ -180,9 +172,8 @@ end
 
 # the state, the time step and the dissipation are those of the regularized model (e.g. a viscous one)
 update_time_step!(obj::HessianRegularization, Δt::Float64) = update_time_step!(obj.mechano, Δt)
-Gridap.CellData.CellState(obj::HessianRegularization, args...; kwargs...) = CellState(obj.mechano, args...; kwargs...)
-initialize_state(obj::HessianRegularization) = initialize_state(obj.mechano)
-Gridap.CellData.update_state!(obj::HessianRegularization, state, args...; kwargs...) = update_state!(obj.mechano, state, args...; kwargs...)
+initial_state(obj::HessianRegularization) = initial_state(obj.mechano)
+Gridap.CellData.update_state!(obj::HessianRegularization, state, args...) = update_state!(obj.mechano, state, args...)
 Dissipation(obj::HessianRegularization) = Dissipation(obj.mechano)
 
 
@@ -203,11 +194,10 @@ struct Hessian∇JRegularization <: Mechano
     Ψs, ∂Ψs, ∂2Ψs = obj.mechano()
     δ, κ = obj.δ, obj.κ
 
-    J(F) = det(F)
-    H(F) = det(F) * inv(F)'
+    J, H = det, cof
     Ψ(F, Jh) = Ψs(F) + 0.5 * κ * (J(F) - Jh)^2
     ∂Ψ(F, Jh) = ∂Ψs(F) + κ * (J(F) - Jh) * H(F)
-    ∂2Ψ_(F, Jh) = ∂2Ψs(F) + κ * (H(F) ⊗ H(F)) + κ * (J(F) - Jh) * _∂H∂F(F)
+    ∂2Ψ_(F, Jh) = ∂2Ψs(F) + κ * (H(F) ⊗ H(F)) + κ * (J(F) - Jh) * ∂H∂F(F)
 
     ∂2Ψ(F, Jh) = regularize_hessian(∂2Ψ_(F, Jh), δ)
     return (Ψ, ∂Ψ, ∂2Ψ)
@@ -344,8 +334,7 @@ struct Yeoh3D <: IsoElastic
 
     λ, C10, C20, C30 = obj.λ, obj.C10, obj.C20, obj.C30
 
-    J(F) = det(F)
-    H(F) = det(F) * inv(F)'
+    J, H = det, cof
 
     # Free energy
     I1(F) = tr((F)' * F)
@@ -353,14 +342,12 @@ struct Yeoh3D <: IsoElastic
 
     # First Piola-Kirchhoff
     ∂ψ_∂I1(F) = C10 + 2 * C20 * (I1(F) - 3) + 3 * C30 * (I1(F) - 3)^2
-    ∂log∂J(J) = J >= LOGREG_THRESHOLD ? 1 / J : (2 / LOGREG_THRESHOLD - J / (LOGREG_THRESHOLD^2))
     ∂ψ_∂J(F) = -2 * C10 * ∂log∂J(J(F)) + λ * (J(F) - 1)
     ∂ψu(F) = 2 * ∂ψ_∂I1(F) * F + ∂ψ_∂J(F) * H(F)
 
     # Elasticity
     ∂2ψ_∂I1I1(F) = 2 * C20 + 6 * C30 * (I1(F) - 3)
-    ∂log2∂J2(J) = J >= LOGREG_THRESHOLD ? -1 / (J^2) : (-1 / (LOGREG_THRESHOLD^2))
-    ∂2ψ_∂JJ(F) = -2 * C10 * ∂log2∂J2(J(F)) + λ
+    ∂2ψ_∂JJ(F) = -2 * C10 * ∂∂log∂JJ(J(F)) + λ
     ∂ψuu(F) = 4 * ∂2ψ_∂I1I1(F) * (F ⊗ F) + 2 * ∂ψ_∂I1(F) * 𝕀3D + ∂2ψ_∂JJ(F) * (H(F) ⊗ H(F)) + ∂ψ_∂J(F) * (𝕀3D × F)
 
 
@@ -418,16 +405,13 @@ struct NeoHookean3D <: IsoElastic
 
   function (obj::NeoHookean3D)()
     λ, μ = obj.λ, obj.μ
-    J(F) = det(F)
-    H(F) = det(F) * inv(F)'
+    J, H = det, cof
     Ψ(F) = μ / 2 * tr((F)' * F) - μ * logreg(J(F)) + (λ / 2) * (J(F) - 1)^2 - 3.0 * (μ / 2.0)
 
-    ∂log∂J(J) = J >= LOGREG_THRESHOLD ? 1 / J : (2 / LOGREG_THRESHOLD - J / (LOGREG_THRESHOLD^2))
-    ∂log2∂J2(J) = J >= LOGREG_THRESHOLD ? -1 / (J^2) : (-1 / (LOGREG_THRESHOLD^2))
 
     ∂Ψ_∂J(F) = -μ * ∂log∂J(J(F)) + λ * (J(F) - 1)
     ∂Ψu(F) = μ * F + ∂Ψ_∂J(F) * H(F)
-    ∂Ψ2_∂J2(F) = -μ * ∂log2∂J2(J(F)) + λ
+    ∂Ψ2_∂J2(F) = -μ * ∂∂log∂JJ(J(F)) + λ
     ∂Ψuu(F) = μ * 𝕀3D + ∂Ψ2_∂J2(F) * (H(F) ⊗ H(F)) + ∂Ψ_∂J(F) * ×ᵢ⁴(F)
     return (Ψ, ∂Ψu, ∂Ψuu)
   end
@@ -448,8 +432,7 @@ struct Gent2D <: IsoElastic
   function (obj::Gent2D)()
     λ, μ, Jm, γ, ρ = obj.λ, obj.μ, obj.Jm, obj.γ, obj.ρ
 
-    J(F) = det(F)
-    H(F) = det(F) * inv(F)'
+    J, H = det, cof
     I1(F) = tr(F' * F) + 1.0
 
     Ψiso(F) = -μ * Jm / 2.0 * log(1.0 - (I1(F) - 3.0) / Jm)
@@ -466,7 +449,56 @@ struct Gent2D <: IsoElastic
 
     ∂Ψuu(F) = ∂Ψ2_∂FF(F) +
               ∂Ψ2_∂JJ(F) * (H(F) ⊗ H(F)) +
-              ∂Ψ_∂J(F) * _∂H∂F_2D()
+              ∂Ψ_∂J(F) * ∂H∂F(F)
+
+    return (Ψ, ∂Ψu, ∂Ψuu)
+  end
+end
+
+
+"""
+    Gent3D(; λ, μ, Jm, γ, ρ=0.0)
+
+Compressible Gent model in 3D, with the volumetric energy of `Gent2D`:
+
+```math
+\\Psi = -\\frac{\\mu J_m}{2} \\ln\\left(1 - \\frac{I_1 - 3}{J_m}\\right) - \\mu \\ln J
+       + \\lambda \\left(J^\\gamma + J^{-\\gamma}\\right) - 2\\lambda,
+\\qquad I_1 = \\mathrm{tr}(F^T F),\\quad J = \\det F.
+```
+
+`Jm` limits the chain extensibility: the model requires `I₁ - 3 < Jm` (beyond it `Ψ` throws a `DomainError`
+and the derivatives are meaningless). For `Jm → ∞` the isochoric part tends to the neo-Hookean `μ/2 (I₁ - 3)`.
+Stress-free in the reference configuration, with shear modulus `μ` and first Lamé parameter `2λγ² + 2μ/Jm`:
+`λ` is not the Lamé parameter (with `γ = 1`, the same `λ` as in `NeoHookean3D` doubles it).
+"""
+struct Gent3D <: IsoElastic
+  λ::Float64
+  μ::Float64
+  Jm::Float64
+  γ::Float64
+  ρ::Float64
+
+  function Gent3D(; λ::Float64, μ::Float64, Jm::Float64, γ::Float64, ρ::Float64=0.0)
+    new(λ, μ, Jm, γ, ρ)
+  end
+
+  function (obj::Gent3D)()
+    λ, μ, Jm, γ = obj.λ, obj.μ, obj.Jm, obj.γ
+
+    J(F) = det(F)
+    H(F) = det(F) * inv(F)'
+    I1(F) = tr(F' * F)
+    g(F) = 1.0 - (I1(F) - 3.0) / Jm
+
+    Ψ(F) = -μ * Jm / 2.0 * log(g(F)) - μ * log(J(F)) + λ * (J(F)^γ + J(F)^(-γ)) - 2.0 * λ
+
+    ∂Ψ_∂J(F) = -μ / J(F) + λ * γ * (J(F)^(γ - 1.0) - J(F)^(-γ - 1.0))
+    ∂Ψu(F) = (μ / g(F)) * F + ∂Ψ_∂J(F) * H(F)
+
+    ∂Ψ2_∂JJ(F) = μ / J(F)^2 + λ * γ * ((γ - 1.0) * J(F)^(γ - 2.0) + (γ + 1.0) * J(F)^(-γ - 2.0))
+    ∂Ψuu(F) = (μ / g(F)) * 𝕀3D + (2.0 * μ / (Jm * g(F)^2)) * (F ⊗ F) +
+              ∂Ψ2_∂JJ(F) * (H(F) ⊗ H(F)) + ∂Ψ_∂J(F) * ×ᵢ⁴(F)
 
     return (Ψ, ∂Ψu, ∂Ψuu)
   end
@@ -485,17 +517,14 @@ struct MooneyRivlin3D <: IsoElastic
 
   function (obj::MooneyRivlin3D)()
     λ, μ1, μ2 = obj.λ, obj.μ1, obj.μ2
-    J(F) = det(F)
-    H(F) = det(F) * inv(F)'
+    J, H = det, cof
 
     Ψ(F) = μ1 / 2 * tr((F)' * F) + μ2 / 2.0 * tr((H(F))' * H(F)) - (μ1 + 2 * μ2) * logreg(J(F)) +
            (λ / 2.0) * (J(F) - 1)^2 - (3.0 / 2.0) * (μ1 + μ2)
     ∂Ψ_∂F(F) = μ1 * F
     ∂Ψ_∂H(F) = μ2 * H(F)
-    ∂log∂J(J) = J >= LOGREG_THRESHOLD ? 1 / J : (2 / LOGREG_THRESHOLD - J / (LOGREG_THRESHOLD^2))
-    ∂log2∂J2(J) = J >= LOGREG_THRESHOLD ? -1 / (J^2) : (-1 / (LOGREG_THRESHOLD^2))
     ∂Ψ_∂J(F) = -(μ1 + 2.0 * μ2) * ∂log∂J(J(F)) + λ * (J(F) - 1)
-    ∂Ψ2_∂J2(F) = -(μ1 + 2.0 * μ2) * ∂log2∂J2(J(F)) + λ
+    ∂Ψ2_∂J2(F) = -(μ1 + 2.0 * μ2) * ∂∂log∂JJ(J(F)) + λ
 
     ∂Ψu(F) = ∂Ψ_∂F(F) + ∂Ψ_∂H(F) × F + ∂Ψ_∂J(F) * H(F)
     ∂Ψuu(F) = μ1 * 𝕀3D + μ2 * (F × (𝕀3D × F)) + ∂Ψ2_∂J2(F) * (H(F) ⊗ H(F)) + ×ᵢ⁴(∂Ψ_∂H(F) + ∂Ψ_∂J(F) * F)
@@ -517,17 +546,14 @@ struct MooneyRivlin2D <: IsoElastic
 
   function (obj::MooneyRivlin2D)()
     λ, μ1, μ2 = obj.λ, obj.μ1, obj.μ2
-    J(F) = det(F)
-    H(F) = det(F) * inv(F)'
+    J, H = det, cof
     Ψ(F) = (μ1 / 2 + μ2 / 2) * tr((F)' * F) + μ2 / 2.0 * J(F)^2 - (μ1 + 2 * μ2) * logreg(J(F)) +
            (λ / 2.0) * (J(F) - 1)^2 - (μ1 + μ2) - μ2 / 2
-    ∂log∂J(J) = J >= LOGREG_THRESHOLD ? 1 / J : (2 / LOGREG_THRESHOLD - J / (LOGREG_THRESHOLD^2))
-    ∂log2∂J2(J) = J >= LOGREG_THRESHOLD ? -1 / (J^2) : (-1 / (LOGREG_THRESHOLD^2))
     ∂Ψ_∂J(F) = μ2 * J(F) - (μ1 + 2 * μ2) * ∂log∂J(J(F)) + λ * (J(F) - 1)
-    ∂Ψ2_∂J2(F) = μ2 - (μ1 + 2 * μ2) * ∂log2∂J2(J(F)) + λ
+    ∂Ψ2_∂J2(F) = μ2 - (μ1 + 2 * μ2) * ∂∂log∂JJ(J(F)) + λ
 
     ∂Ψu(F) = (μ1 + μ2) * F + ∂Ψ_∂J(F) * H(F)
-    ∂Ψuu(F) = (μ1 + μ2) * 𝕀2D + ∂Ψ2_∂J2(F) * (H(F) ⊗ H(F)) + ∂Ψ_∂J(F) * _∂H∂F_2D()
+    ∂Ψuu(F) = (μ1 + μ2) * 𝕀2D + ∂Ψ2_∂J2(F) * (H(F) ⊗ H(F)) + ∂Ψ_∂J(F) * ∂H∂F(F)
     return (Ψ, ∂Ψu, ∂Ψuu)
   end
 end
@@ -546,8 +572,7 @@ struct NonlinearMooneyRivlin3D <: IsoElastic
 
   function (obj::NonlinearMooneyRivlin3D)()
     λ, μ1, μ2, α1, α2 = obj.λ, obj.μ1, obj.μ2, obj.α1, obj.α2
-    J(F) = det(F)
-    H(F) = det(F) * inv(F)'
+    J, H = det, cof
 
     Ψ(F) = μ1 / (2.0 * α1 * 3.0^(α1 - 1)) * (tr((F)' * F))^α1 + μ2 / (2.0 * α2 * 3.0^(α2 - 1)) * (tr((H(F))' * H(F)))^α2 - (μ1 + 2 * μ2) * logreg(J(F)) +
            (λ / 2.0) * (J(F) - 1)^2 +
@@ -555,10 +580,8 @@ struct NonlinearMooneyRivlin3D <: IsoElastic
 
     ∂Ψ_∂F(F) = (μ1 / (3.0^(α1 - 1)) * (tr((F)' * F))^(α1 - 1)) * F
     ∂Ψ_∂H(F) = (μ2 / (3.0^(α2 - 1)) * (tr((H(F))' * H(F)))^(α2 - 1)) * H(F)
-    ∂log∂J(J) = J >= LOGREG_THRESHOLD ? 1 / J : (2 / LOGREG_THRESHOLD - J / (LOGREG_THRESHOLD^2))
-    ∂log2∂J2(J) = J >= LOGREG_THRESHOLD ? -1 / (J^2) : (-1 / (LOGREG_THRESHOLD^2))
     ∂Ψ_∂J(F) = -(μ1 + 2.0 * μ2) * ∂log∂J(J(F)) + λ * (J(F) - 1)
-    ∂Ψ2_∂J2(F) = -(μ1 + 2.0 * μ2) * ∂log2∂J2(J(F)) + λ
+    ∂Ψ2_∂J2(F) = -(μ1 + 2.0 * μ2) * ∂∂log∂JJ(J(F)) + λ
 
     ∂Ψu(F) = ∂Ψ_∂F(F) + ∂Ψ_∂H(F) × F + ∂Ψ_∂J(F) * H(F)
     ∂ΨFF(F) = (2 * μ1 * (α1 - 1) / (3.0^(α1 - 1)) * (tr((F)' * F))^(α1 - 2)) * (F ⊗ F) + (μ1 / (3.0^(α1 - 1)) * (tr((F)' * F))^(α1 - 1)) * 𝕀3D
@@ -581,15 +604,12 @@ struct NonlinearMooneyRivlin2D <: IsoElastic
 
   function (obj::NonlinearMooneyRivlin2D)()
     λ, μ1, μ2, α1, α2 = obj.λ, obj.μ1, obj.μ2, obj.α1, obj.α2
-    J(F) = det(F)
-    H(F) = det(F) * inv(F)'
+    J, H = det, cof
     Ψ(F) = μ1 / (2.0 * α1 * 3.0^(α1 - 1)) * (tr((F)' * F) + 1.0)^α1 + μ2 / (2.0 * α2 * 3.0^(α2 - 1)) * (tr((F)' * F) + J(F)^2)^α2 - (μ1 + 2.0 * μ2) * logreg(J(F)) +
            (λ / 2.0) * (J(F) - 1)^2 +
            -μ1 / (2.0 * α1 * 3.0^(α1 - 1)) * 3^α1 - μ2 / (2.0 * α2 * 3.0^(α2 - 1)) * 3^α2
 
     ∂Ψ_∂F(F) = ((μ1 / (3.0^(α1 - 1)) * (tr((F)' * F) + 1.0)^(α1 - 1)) + μ2 / (3.0^(α2 - 1)) * (tr((F)' * F) + J(F)^2)^(α2 - 1)) * F
-    ∂log∂J(J) = J >= LOGREG_THRESHOLD ? 1 / J : (2 / LOGREG_THRESHOLD - J / (LOGREG_THRESHOLD^2))
-    ∂log2∂J2(J) = J >= LOGREG_THRESHOLD ? -1 / (J^2) : (-1 / (LOGREG_THRESHOLD^2))
     ∂Ψ_∂J(F) = μ2 / (3.0^(α2 - 1)) * J(F) * (tr((F)' * F) + J(F)^2)^(α2 - 1) - (μ1 + 2.0 * μ2) * ∂log∂J(J(F)) + λ * (J(F) - 1)
 
     ∂Ψu(F) = ∂Ψ_∂F(F) + ∂Ψ_∂J(F) * H(F)
@@ -597,9 +617,9 @@ struct NonlinearMooneyRivlin2D <: IsoElastic
     ∂Ψ2_∂FF(F) = ((μ1 / (3.0^(α1 - 1)) * (tr((F)' * F) + 1.0)^(α1 - 1)) + μ2 / (3.0^(α2 - 1)) * (tr((F)' * F) + J(F)^2)^(α2 - 1)) * 𝕀2D +
                  2 * ((μ1 * (α1 - 1) / (3.0^(α1 - 1)) * (tr((F)' * F) + 1.0)^(α1 - 2)) + μ2 * (α2 - 1) / (3.0^(α2 - 1)) * (tr((F)' * F) + J(F)^2)^(α2 - 2)) * (F ⊗ F)
     ∂Ψ2_∂FJ(F) = (2 * μ2 * (α2 - 1) / (3.0^(α2 - 1)) * (tr((F)' * F) + J(F)^2)^(α2 - 2)) * J(F) * F
-    ∂Ψ2_∂JJ(F) = μ2 / (3.0^(α2 - 1)) * (tr((F)' * F) + J(F)^2)^(α2 - 1) + (2 * μ2 * (α2 - 1) / (3.0^(α2 - 1)) * (tr((F)' * F) + J(F)^2)^(α2 - 2)) * J(F)^2 - (μ1 + 2.0 * μ2) * ∂log2∂J2(J(F)) + λ
+    ∂Ψ2_∂JJ(F) = μ2 / (3.0^(α2 - 1)) * (tr((F)' * F) + J(F)^2)^(α2 - 1) + (2 * μ2 * (α2 - 1) / (3.0^(α2 - 1)) * (tr((F)' * F) + J(F)^2)^(α2 - 2)) * J(F)^2 - (μ1 + 2.0 * μ2) * ∂∂log∂JJ(J(F)) + λ
 
-    ∂Ψuu(F) = ∂Ψ2_∂FF(F) + (∂Ψ2_∂FJ(F) ⊗ H(F) + H(F) ⊗ ∂Ψ2_∂FJ(F)) + ∂Ψ2_∂JJ(F) * (H(F) ⊗ H(F)) + ∂Ψ_∂J(F) * _∂H∂F_2D()
+    ∂Ψuu(F) = ∂Ψ2_∂FF(F) + (∂Ψ2_∂FJ(F) ⊗ H(F) + H(F) ⊗ ∂Ψ2_∂FJ(F)) + ∂Ψ2_∂JJ(F) * (H(F) ⊗ H(F)) + ∂Ψ_∂J(F) * ∂H∂F(F)
     return (Ψ, ∂Ψu, ∂Ψuu)
   end
 end
@@ -619,8 +639,7 @@ struct NonlinearMooneyRivlin2D_CV <: IsoElastic
 
   function (obj::NonlinearMooneyRivlin2D_CV)()
     λ, μ1, μ2, α1, α2, γ = obj.λ, obj.μ1, obj.μ2, obj.α1, obj.α2, obj.γ
-    J(F) = det(F)
-    H(F) = det(F) * inv(F)'
+    J, H = det, cof
     Ψ(F) = μ1 / (2.0 * α1 * 3.0^(α1 - 1)) * (tr((F)' * F) + 1.0)^α1 + μ2 / (2.0 * α2 * 3.0^(α2 - 1)) * (tr((F)' * F) + J(F)^2)^α2 - (μ1 + 2.0 * μ2) * log(J(F)) +
            λ * (J(F)^(γ) + J(F)^(-γ)) +
            -μ1 / (2.0 * α1 * 3.0^(α1 - 1)) * 3^α1 - μ2 / (2.0 * α2 * 3.0^(α2 - 1)) * 3^α2 - 2λ
@@ -635,7 +654,7 @@ struct NonlinearMooneyRivlin2D_CV <: IsoElastic
     ∂Ψ2_∂FJ(F) = (2 * μ2 * (α2 - 1) / (3.0^(α2 - 1)) * (tr((F)' * F) + J(F)^2)^(α2 - 2)) * J(F) * F
     ∂Ψ2_∂JJ(F) = μ2 / (3.0^(α2 - 1)) * (tr((F)' * F) + J(F)^2)^(α2 - 1) + (2 * μ2 * (α2 - 1) / (3.0^(α2 - 1)) * (tr((F)' * F) + J(F)^2)^(α2 - 2)) * J(F)^2 + (μ1 + 2.0 * μ2) * (1.0 / (J(F))^2) + λ * γ * ((γ - 1) * J(F)^(γ - 2) + (γ + 1) * J(F)^(-γ - 2))
 
-    ∂Ψuu(F) = ∂Ψ2_∂FF(F) + (∂Ψ2_∂FJ(F) ⊗ H(F) + H(F) ⊗ ∂Ψ2_∂FJ(F)) + ∂Ψ2_∂JJ(F) * (H(F) ⊗ H(F)) + ∂Ψ_∂J(F) * _∂H∂F_2D()
+    ∂Ψuu(F) = ∂Ψ2_∂FF(F) + (∂Ψ2_∂FJ(F) ⊗ H(F) + H(F) ⊗ ∂Ψ2_∂FJ(F)) + ∂Ψ2_∂JJ(F) * (H(F) ⊗ H(F)) + ∂Ψ_∂J(F) * ∂H∂F(F)
     return (Ψ, ∂Ψu, ∂Ψuu)
   end
 end
@@ -654,8 +673,7 @@ struct NonlinearMooneyRivlin_CV <: IsoElastic
 
   function (obj::NonlinearMooneyRivlin_CV)()
     λ, μ1, μ2, α1, α2, γ = obj.λ, obj.μ1, obj.μ2, obj.α1, obj.α2, obj.γ
-    J(F) = det(F)
-    H(F) = det(F) * inv(F)'
+    J, H = det, cof
     Ψ(F) = μ1 / (2.0 * α1 * 3.0^(α1 - 1)) * (tr((F)' * F))^α1 +
            μ2 / (2.0 * α2 * 3.0^(α2 - 1)) * (tr((H(F))' * H(F)))^α2 -
            (μ1 + 2 * μ2) * log(J(F)) + λ * (J(F)^(γ) + J(F)^(-γ)) +
@@ -692,8 +710,7 @@ struct NonlinearNeoHookean_CV <: IsoElastic
 
   function (obj::NonlinearNeoHookean_CV)()
     λ, μ, α, γ = obj.λ, obj.μ, obj.α, obj.γ
-    J(F) = det(F)
-    H(F) = det(F) * inv(F)'
+    J, H = det, cof
     Ψ(F) = μ / (2.0 * α * 3.0^(α - 1)) * (tr((F)' * F))^α - μ * log(J(F)) + λ * (J(F)^(γ) + J(F)^(-γ)) +
            -μ / (2.0 * α * 3.0^(α - 1)) * 3.0^α - 2λ
 
@@ -724,8 +741,7 @@ struct NonlinearIncompressibleMooneyRivlin2D_CV <: IsoElastic
 
   function (obj::NonlinearIncompressibleMooneyRivlin2D_CV)()
     λ, μ, α, γ = obj.λ, obj.μ, obj.α, obj.γ
-    J(F) = det(F)
-    H(F) = det(F) * inv(F)'
+    J, H = det, cof
     e(F) = (tr((F)' * F) + 1.0) * J(F)^(-2 / 3)
     ∂e_∂F(F) = 2 * J(F)^(-2 / 3) * F
     ∂e_∂J(F) = -(2 / 3) * (tr((F)' * F) + 1.0) * J(F)^(-5 / 3)
@@ -753,21 +769,10 @@ struct NonlinearIncompressibleMooneyRivlin2D_CV <: IsoElastic
     ∂Ψ_∂FJ(F) = ∂Ψ1_∂FJ(F)
     ∂Ψ_∂J2(F) = ∂Ψ1_∂J2(F) + ∂Ψ2_∂J2(F)
 
-    ∂Ψuu(F) = ∂Ψ_∂F2(F) + ∂Ψ_∂J2(F) * (H(F) ⊗ H(F)) + ∂Ψ_∂FJ(F) ⊗ H(F) + H(F) ⊗ ∂Ψ_∂FJ(F) + ∂Ψ_∂J(F) * _∂H∂F_2D()
+    ∂Ψuu(F) = ∂Ψ_∂F2(F) + ∂Ψ_∂J2(F) * (H(F) ⊗ H(F)) + ∂Ψ_∂FJ(F) ⊗ H(F) + H(F) ⊗ ∂Ψ_∂FJ(F) + ∂Ψ_∂J(F) * ∂H∂F(F)
     return (Ψ, ∂Ψu, ∂Ψuu)
   end
 end
-
-
-I1iso(F) = det(F)^(-2 / 3) * F ⊙ F
-∂I1iso_∂F(F) = 2 * det(F)^(-2 / 3) * F
-∂I1iso_∂J(F) = -(2 / 3) * det(F)^(-5 / 3) * F ⊙ F
-∂I1iso_∂F∂F(F) = 2 * det(F)^(-2 / 3) * 𝕀3D
-∂I1iso_∂J∂J(F) = (10 / 9) * det(F)^(-8 / 3) * F ⊙ F
-∂I1iso_∂F∂J(F) = -(4 / 3) * det(F)^(-5 / 3) * F
-
-∂I1iso_∂Ftotal(F) = ∂I1iso_∂F(F) + ∂I1iso_∂J(F)*cof(F)
-∂I1iso_∂F∂Ftotal(F) = ∂I1iso_∂F∂F(F) + ∂I1iso_∂F∂J(F) ⊗ cof(F) + cof(F) ⊗ ∂I1iso_∂F∂J(F) + ∂I1iso_∂J∂J(F)*cof(F) ⊗ cof(F) + ∂I1iso_∂J(F)*×ᵢ⁴(F)
 
 
 """
@@ -792,9 +797,9 @@ function (obj::EightChain)()
   W(I) = C1 * sum(αi*β^(i-1)*(I^i - 3^i) for (i, αi) in enumerate(α))
   ∂W∂I(I) = C1 * sum(i*αi*β^(i-1)*I^(i-1) for (i, αi) in enumerate(α))
   ∂∂W∂II(I) = C1 * sum(i*(i-1)*α[i]*β^(i-1)*I^(i-2) for i in 2:length(α))
-  Ψ(F) = W(I1iso(F))
-  ∂Ψ∂F(F) = ∂W∂I(I1iso(F)) * ∂I1iso_∂Ftotal(F)
-  ∂∂Ψ∂FF(F) = ∂∂W∂II(I1iso(F)) * ∂I1iso_∂Ftotal(F) ⊗ ∂I1iso_∂Ftotal(F) + ∂W∂I(I1iso(F)) * ∂I1iso_∂F∂Ftotal(F)
+  Ψ(F) = W(I₁iso(F))
+  ∂Ψ∂F(F) = ∂W∂I(I₁iso(F)) * ∂I₁iso∂F(F)
+  ∂∂Ψ∂FF(F) = ∂∂W∂II(I₁iso(F)) * ∂I₁iso∂F(F) ⊗ ∂I₁iso∂F(F) + ∂W∂I(I₁iso(F)) * ∂∂I₁iso∂FF(F)
   return (Ψ, ∂Ψ∂F, ∂∂Ψ∂FF)
 end
 
@@ -810,8 +815,7 @@ struct TransverseIsotropy3D <: AnisoElastic
 
 
   function (obj::TransverseIsotropy3D)()
-    J(F) = det(F)
-    H(F) = det(F) * inv(F)'
+    J, H = det, cof
     I4(F, N) = (F * N) ⋅ (F * N)
     I5(F, N) = (H(F) * N) ⋅ (H(F) * N)
     μ, α1, α2 = obj.μ, obj.α1, obj.α2
@@ -819,10 +823,8 @@ struct TransverseIsotropy3D <: AnisoElastic
 
     ∂Ψ_∂F(F, N) = (μ * (I4(F, N)^(α1 - 1))) * ((F * N) ⊗ N)
     ∂Ψ_∂H(F, N) = (μ * (I5(F, N)^(α2 - 1))) * ((H(F) * N) ⊗ N)
-    ∂log∂J(J) = J >= LOGREG_THRESHOLD ? 1 / J : (2 / LOGREG_THRESHOLD - J / (LOGREG_THRESHOLD^2))
-    ∂log2∂J2(J) = J >= LOGREG_THRESHOLD ? -1 / (J^2) : (-1 / (LOGREG_THRESHOLD^2))
     ∂Ψ_∂J(F, N) = -μ * ∂log∂J(J(F))
-    ∂Ψ2_∂J2(F, N) = -μ * ∂log2∂J2(J(F))
+    ∂Ψ2_∂J2(F, N) = -μ * ∂∂log∂JJ(J(F))
 
     ∂Ψu(F, N) = ∂Ψ_∂F(F, N) + ∂Ψ_∂H(F, N) × F + ∂Ψ_∂J(F, N) * H(F)
 
@@ -844,8 +846,7 @@ struct TransverseIsotropy2D <: AnisoElastic
   end
 
   function (obj::TransverseIsotropy2D)()
-    J(F) = det(F)
-    H(F) = det(F) * inv(F)'
+    J, H = det, cof
     I4(F, N) = (F * N) ⋅ (F * N)
     I5(F, N) = (H(F) * N) ⋅ (H(F) * N)
     μ, α1, α2 = obj.μ, obj.α1, obj.α2
@@ -856,10 +857,8 @@ struct TransverseIsotropy2D <: AnisoElastic
     ∂I5∂F∂F(F, N) = 2 * (I2D ⊗ I2D) - 2 * (I2D ⊗ (N ⊗ N) + (N ⊗ N) ⊗ I2D) + 2 * ((N ⊗ N) ⊗ᵢₖʲˡ I2D)
     ∂I5∂F(F, N) = 2 * tr(F) * I2D - 2 * (N ⋅ (F * N)) * I2D - 2 * tr(F) * (N ⊗ N) + 2 * (N ⊗ (F' * N))
 
-    ∂log∂J(J) = J >= LOGREG_THRESHOLD ? 1 / J : (2 / LOGREG_THRESHOLD - J / (LOGREG_THRESHOLD^2))
-    ∂log2∂J2(J) = J >= LOGREG_THRESHOLD ? -1 / (J^2) : (-1 / (LOGREG_THRESHOLD^2))
     ∂Ψ_∂J(F, N) = -μ * ∂log∂J(J(F))
-    ∂Ψ2_∂J2(F, N) = -μ * ∂log2∂J2(J(F))
+    ∂Ψ2_∂J2(F, N) = -μ * ∂∂log∂JJ(J(F))
 
     ∂Ψu(F, N) = (μ / 2 * (I4(F, N)^(α1 - 1))) * ∂I4∂F(F, N) +
                 (μ / 2 * (I5(F, N)^(α2 - 1))) * ∂I5∂F(F, N) +
@@ -870,7 +869,7 @@ struct TransverseIsotropy2D <: AnisoElastic
                  μ / 2 * (α2 - 1) * (I5(F, N)^(α2 - 2)) * (∂I5∂F(F, N)) ⊗ (∂I5∂F(F, N)) +
                  μ / 2 * (I5(F, N)^(α2 - 1)) * ∂I5∂F∂F(F, N) +
                  ∂Ψ2_∂J2(F, N) * (H(F) ⊗ H(F)) +
-                 ∂Ψ_∂J(F, N) * _∂H∂F_2D()
+                 ∂Ψ_∂J(F, N) * ∂H∂F(F)
     return (Ψ, ∂Ψu, ∂Ψuu)
   end
 end
@@ -967,8 +966,7 @@ struct IncompressibleNeoHookean3D <: IsoElastic
 
   function (obj::IncompressibleNeoHookean3D)()
     λ, μ, δ = obj.λ, obj.μ, obj.δ
-    J_(F) = det(F)
-    H(F) = det(F) * inv(F)'
+    J_, H = det, cof
     J(F) = 0.5 * (J_(F) + sqrt(J_(F)^2 + δ^2))
     ∂J(F) = 0.5 * (1.0 + J_(F) / sqrt(J_(F)^2 + δ^2))
     ∂2J(F) = 0.5 * δ^2 / ((J_(F)^2 + δ^2)^(3 / 2))
@@ -1011,8 +1009,7 @@ struct IncompressibleNeoHookean2D <: IsoElastic
 
   function (obj::IncompressibleNeoHookean2D)()
     λ, μ, δ = obj.λ, obj.μ, obj.δ
-    J_(F) = det(F)
-    H(F) = det(F) * inv(F)'
+    J_, H = det, cof
     J(F) = 0.5 * (J_(F) + sqrt(J_(F)^2 + δ^2))
     ∂J(F) = 0.5 * (1.0 + J_(F) / sqrt(J_(F)^2 + δ^2))
     ∂2J(F) = 0.5 * δ^2 / ((J_(F)^2 + δ^2)^(3 / 2))
@@ -1036,7 +1033,7 @@ struct IncompressibleNeoHookean2D <: IsoElastic
     ∂Ψ3_∂J2(F) = β / J_(F)^2
     ∂Ψ_∂J2(F) = (∂Ψ1_∂J2(F) * ∂J(F)^2 + ∂Ψ1_∂J(F) * ∂2J(F)) + ∂Ψ2_∂J2(F) + ∂Ψ3_∂J2(F)
     ∂Ψ_∂FJ(F) = -(2 / 3) * μ * J(F)^(-5 / 3) * ∂J(F) * F
-    ∂Ψuu(F) = μ * 𝕀2D * J(F)^(-2 / 3) + ∂Ψ_∂J2(F) * (H(F) ⊗ H(F)) + ∂Ψ_∂FJ(F) ⊗ H(F) + H(F) ⊗ ∂Ψ_∂FJ(F) + ∂Ψ_∂J(F) * _∂H∂F_2D()
+    ∂Ψuu(F) = μ * 𝕀2D * J(F)^(-2 / 3) + ∂Ψ_∂J2(F) * (H(F) ⊗ H(F)) + ∂Ψ_∂FJ(F) ⊗ H(F) + H(F) ⊗ ∂Ψ_∂FJ(F) + ∂Ψ_∂J(F) * ∂H∂F(F)
     return (Ψ, ∂Ψu, ∂Ψuu)
   end
 end
@@ -1052,8 +1049,7 @@ struct IncompressibleNeoHookean2D_CV <: IsoElastic
 
   function (obj::IncompressibleNeoHookean2D_CV)()
     λ, μ, γ = obj.λ, obj.μ, obj.γ
-    J(F) = det(F)
-    H(F) = det(F) * inv(F)'
+    J, H = det, cof
     Ψ1(F) = μ / 2 * (tr((F)' * F) + 1.0) * J(F)^(-2 / 3) - 3μ / 2
     Ψ2(F) = λ * (J(F)^(γ) + J(F)^(-γ)) - 2λ
     Ψ(F) = Ψ1(F) + Ψ2(F)
@@ -1067,7 +1063,7 @@ struct IncompressibleNeoHookean2D_CV <: IsoElastic
     ∂Ψ2_∂J2(F) = λ * γ * ((γ - 1) * J(F)^(γ - 2) + (γ + 1) * J(F)^(-γ - 2))
     ∂Ψ_∂J2(F) = ∂Ψ1_∂J2(F) + ∂Ψ2_∂J2(F)
     ∂Ψ_∂FJ(F) = -(2 / 3) * μ * J(F)^(-5 / 3) * F
-    ∂Ψuu(F) = μ * 𝕀2D * J(F)^(-2 / 3) + ∂Ψ_∂J2(F) * (H(F) ⊗ H(F)) + ∂Ψ_∂FJ(F) ⊗ H(F) + H(F) ⊗ ∂Ψ_∂FJ(F) + ∂Ψ_∂J(F) * _∂H∂F_2D()
+    ∂Ψuu(F) = μ * 𝕀2D * J(F)^(-2 / 3) + ∂Ψ_∂J2(F) * (H(F) ⊗ H(F)) + ∂Ψ_∂FJ(F) ⊗ H(F) + H(F) ⊗ ∂Ψ_∂FJ(F) + ∂Ψ_∂J(F) * ∂H∂F(F)
     return (Ψ, ∂Ψu, ∂Ψuu)
   end
 end
@@ -1084,8 +1080,7 @@ struct ARAP2D_regularized <: IsoElastic
   function (obj::ARAP2D_regularized)()
 
     μ, δ = obj.μ, obj.δ
-    J_(F) = det(F)
-    H(F) = det(F) * inv(F)'
+    J_, H = det, cof
     J(F) = 0.5 * (J_(F) + sqrt(J_(F)^2 + δ^2))
     ∂J(F) = 0.5 * (1.0 + J_(F) / sqrt(J_(F)^2 + δ^2))
     ∂2J(F) = 0.5 * δ^2 / ((J_(F)^2 + δ^2)^(3 / 2))
@@ -1108,7 +1103,7 @@ struct ARAP2D_regularized <: IsoElastic
     ∂Ψ_∂FJ(F) = -μ * J(F)^(-2) * F * ∂J(F)
     ∂Ψ_∂FF(F) = μ * J(F)^(-1) * 𝕀2D
 
-    ∂Ψuu(F) = ∂Ψ_∂FF(F) + ∂Ψ_∂J2(F) * (H(F) ⊗ H(F)) + ∂Ψ_∂FJ(F) ⊗ H(F) + H(F) ⊗ ∂Ψ_∂FJ(F) + ∂Ψ_∂J(F) * _∂H∂F_2D()
+    ∂Ψuu(F) = ∂Ψ_∂FF(F) + ∂Ψ_∂J2(F) * (H(F) ⊗ H(F)) + ∂Ψ_∂FJ(F) ⊗ H(F) + H(F) ⊗ ∂Ψ_∂FJ(F) + ∂Ψ_∂J(F) * ∂H∂F(F)
     return (Ψ, ∂Ψu, ∂Ψuu)
   end
 end
@@ -1123,8 +1118,7 @@ struct ARAP2D <: IsoElastic
 
   function (obj::ARAP2D)()
     μ = obj.μ
-    J(F) = det(F)
-    H(F) = det(F) * inv(F)'
+    J, H = det, cof
     Ψ(F) = μ * 0.5 * J(F)^(-1) * (tr((F)' * F)) - μ
     ∂Ψ_∂F(F) = μ * F * J(F)^(-1)
     ∂Ψ_∂J(F) = -μ / 2 * (tr((F)' * F)) * J(F)^(-2)
@@ -1134,7 +1128,7 @@ struct ARAP2D <: IsoElastic
     ∂2Ψ_∂FF(F) = μ * J(F)^(-1) * 𝕀2D
 
     ∂Ψu(F) = ∂Ψ_∂F(F) + ∂Ψ_∂J(F) * H(F)
-    ∂Ψuu(F) = ∂2Ψ_∂FF(F) + ∂2Ψ_∂J2(F) * (H(F) ⊗ H(F)) + ∂2Ψ_∂FJ(F) ⊗ H(F) + H(F) ⊗ ∂2Ψ_∂FJ(F) + ∂Ψ_∂J(F) * _∂H∂F_2D()
+    ∂Ψuu(F) = ∂2Ψ_∂FF(F) + ∂2Ψ_∂J2(F) * (H(F) ⊗ H(F)) + ∂2Ψ_∂FJ(F) ⊗ H(F) + H(F) ⊗ ∂2Ψ_∂FJ(F) + ∂Ψ_∂J(F) * ∂H∂F(F)
 
     return (Ψ, ∂Ψu, ∂Ψuu)
   end
@@ -1153,8 +1147,7 @@ struct NonlinearARAP2D <: IsoElastic
     μ = obj.μ
     p = obj.p
 
-    J(F) = det(F)
-    H(F) = det(F) * inv(F)'
+    J, H = det, cof
     f(F) = 0.5 * J(F)^(-1) * (tr((F)' * F)) - 1.0
     g(x) = x^p
     Ψ(F) = (μ/p) * g(f(F))
@@ -1169,7 +1162,7 @@ struct NonlinearARAP2D <: IsoElastic
     ∂2g_∂x2(x) = p * (p-1) * x^(p-2)
 
     ∂fu(F) = ∂f_∂F(F) + ∂f_∂J(F) * H(F)
-    ∂fuu(F) = ∂2f_∂FF(F) + ∂2f_∂J2(F) * (H(F) ⊗ H(F)) + ∂2f_∂FJ(F) ⊗ H(F) + H(F) ⊗ ∂2f_∂FJ(F) + ∂f_∂J(F) * _∂H∂F_2D()
+    ∂fuu(F) = ∂2f_∂FF(F) + ∂2f_∂J2(F) * (H(F) ⊗ H(F)) + ∂2f_∂FJ(F) ⊗ H(F) + H(F) ⊗ ∂2f_∂FJ(F) + ∂f_∂J(F) * ∂H∂F(F)
 
     ∂Ψu(F) = (μ/p) * (∂g_∂x(f(F)) * ∂fu(F))
     ∂Ψuu(F) = (μ/p) * (∂g_∂x(f(F)) * ∂fuu(F) + ∂2g_∂x2(f(F)) * (∂fu(F) ⊗ ∂fu(F)))
@@ -1193,23 +1186,22 @@ end
 function (obj::IsochoricNeoHookean3D)()
   W(I) = obj.μ / 2 * (I - 3)
   ∂W∂I(I) = obj.μ / 2
-  Ψ(F) = W(I1iso(F))
-  ∂Ψ∂F(F) = ∂W∂I(I1iso(F)) * ∂I1iso_∂Ftotal(F)
-  ∂∂Ψ∂FF(F) = ∂W∂I(I1iso(F)) * ∂I1iso_∂F∂Ftotal(F)
+  Ψ(F) = W(I₁iso(F))
+  ∂Ψ∂F(F) = ∂W∂I(I₁iso(F)) * ∂I₁iso∂F(F)
+  ∂∂Ψ∂FF(F) = ∂W∂I(I₁iso(F)) * ∂∂I₁iso∂FF(F)
   return Ψ, ∂Ψ∂F, ∂∂Ψ∂FF
 end
 
 function SecondPiola(obj::IsochoricNeoHookean3D)
   μ = obj.μ
-  H(F) = cof(F)
   Ψ(C) = μ / 2 * tr(C) * (det(C))^(-1 / 3) - 3*μ/2
   ∂Ψ∂C(C) = μ / 2 * I3D * (det(C))^(-1 / 3)
   ∂Ψ∂dC(C) = -μ / 6 * tr(C) * (det(C))^(-4 / 3)
-  S(C) = 2 * (∂Ψ∂C(C) + ∂Ψ∂dC(C) * H(C))
+  S(C) = 2 * (∂Ψ∂C(C) + ∂Ψ∂dC(C) * cof(C))
   ∂2Ψ∂CdC(C) = -μ / 6 * I3D * (det(C))^(-4 / 3)
   ∂2Ψ∂2dC(C) = 2 * μ / 9 * tr(C) * (det(C))^(-7 / 3)
   ∂S∂C(C) =
-    let HC = H(C)
+    let HC = cof(C)
       2 * (∂2Ψ∂2dC(C) * (HC ⊗ HC) + ∂2Ψ∂CdC(C) ⊗ HC + HC ⊗ ∂2Ψ∂CdC(C) + ∂Ψ∂dC(C) * ×ᵢ⁴(C))
     end
   return (Ψ, S, ∂S∂C)

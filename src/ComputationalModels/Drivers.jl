@@ -222,27 +222,14 @@ projection_setup!(c::NewtonCache, x) = numerical_setup!(c, x)
 projection_setup!(c, x) = numerical_setup!(c.ns, c.A)
 
 """
-    StaticNonlinearModel(res, jac, U, V, dirichlet; neumann=nothing, nls, xh, xh⁻, backend=:lazy,
-                         injectivity=nothing, energy=nothing, tangent_switch=nothing)
+    StaticNonlinearModel(res, jac, U, V, dirichlet; nls, xh, xh⁻, neumann=nothing, backend=:lazy,
+                         injectivity=nothing, energy=nothing, tangent_switch=nothing, state_updater=nothing)
 
-`res(τ)` and `jac(τ)` are functions of the stage parameter τ of the solver. `dirichlet` are the
-`BoundaryConditions` of `U`; `neumann`, if any, the [`NeumannConditions`](@ref) added to the residual by
-the driver at the load of every step. The model owns the Dirichlet applicators of its spaces
-(`get_applicators`: those of `U`, `∆U` and the space of `xh⁻`). `backend` (`:lazy`, `:compiled` or an
-[`AbstractBackend`](@ref)) selects who evaluates and assembles the forms (see `build_operator`);
-`assem_U` is a custom Gridap assembler for the lazy backend only (see `assembler`).
-
-`injectivity` is the measure whose quadrature points must keep `det F > 0` (`dΩ`, or `(dΩ, i)` when
-the displacement is the field `i` of a multi-field space); it gives the injectivity step of
-[`InjectivityLS`](@ref) and the safe load factor of the Dirichlet projection (see
-[`injectivity_step`](@ref)). `energy(τ) = u -> ∫(…)dΩ + …` is the total potential energy of the
-model whose first variation is `res(τ)`: the stored energy of every subdomain (`energy(model, km, u, dΩ)`
-of `WeakForms`) plus the regularisation terms; the driver adds the work of the Neumann loads. It is
-the energy of the Armijo line search (`InjectivityLS(armijo = true)`), for minimisation problems
-only. `tangent_switch` is the `TangentSwitch` shared by the `HessianRegularization` wrappers of the
-models in `jac`, which the hybrid Newton (`HybridTangent`) flips between the consistent and the
-projected tangent. The solver receives the operator of the backend wrapped in a
-[`ModelOperator`](@ref) with these hooks.
+Incremental nonlinear model: `res(Λ)` and `jac(Λ)` are the forms at the stage Λ, `dirichlet` the
+`BoundaryConditions` of `U` and `neumann` the [`NeumannConditions`](@ref) added at the load of every step.
+`backend` (`:lazy`, `:compiled` or an [`AbstractBackend`](@ref)) evaluates and assembles the forms; `injectivity`,
+`energy` and `tangent_switch` are hooks of the Newton solver; `state_updater(xh, xh⁻)` updates the physics of the
+model after every converged step (e.g. `update_state!`). See [The static model](@ref).
 """
 struct StaticNonlinearModel{A,B,C,D,E,F,G,H} <: ComputationalModel
     res::A
@@ -264,17 +251,21 @@ struct StaticNonlinearModel{A,B,C,D,E,F,G,H} <: ComputationalModel
         backend=:lazy,
         injectivity=nothing,
         energy=nothing,
-        tangent_switch=nothing)
+        tangent_switch=nothing,
+        state_updater=nothing)
 
         ∆U = TrialFESpace(U, dirbc, 0.0)
         Un = get_fe_space(xh⁻)
+        state_updater === nothing || Un !== U || throw(ArgumentError("HyperFEM: `state_updater` needs `xh⁻` on a " *
+            "trial space of its own: on the space of `xh` it would hold the Dirichlet values of the new step"))
         app_U = dirichlet_applicator(U, dirbc)
         applicators = (app_U, dirichlet_applicator(∆U, dirbc), Un === U ? app_U : dirichlet_applicator(Un, dirbc))
         TrialFESpace!(U, app_U, 0.0)
         spaces = (U, V, ∆U, Un)
         x = get_free_dof_values(xh)
         x⁻ = get_free_dof_values(xh⁻)
-        hooks = (injectivity=_injectivity_hook(injectivity), energy=energy, tangent_switch=tangent_switch)
+        hooks = (injectivity=_injectivity_hook(injectivity), energy=energy, tangent_switch=tangent_switch,
+                 state_updater=state_updater, states=(xh, xh⁻))
         _res = with_neumann(res(1.0), neumann, 1.0)
         _jac = jac(1.0)
         bk = as_backend(backend)
@@ -294,6 +285,10 @@ _injectivity_hook(::Nothing) = nothing
 _injectivity_hook(dΩ::Measure) = (dΩ, nothing)
 _injectivity_hook(inj::Tuple{Measure,Int}) = inj
 _injectivity_hook(inj) = error("HyperFEM: `injectivity` must be a Measure or a tuple (Measure, field index); got $(typeof(inj))")
+
+# A hook of the converged steps, called with the FE functions `(xh, xh⁻)` of the model (the same objects)
+_converged_hook(::Nothing, states) = nothing
+_converged_hook(f, states) = (f(states...); nothing)
 
 _field(uh, ::Nothing) = uh
 _field(uh, i::Int) = uh[i]
@@ -538,7 +533,7 @@ Solve of the linear problem with the right-hand side of the model (or the vector
 when the model has no linear form or `b` is given) and the numerical setup updated; with
 `Assembly = false` the matrix and its setup of the last assembly are reused.
 """
-function solve!(m::StaticLinearModel; Assembly=true, post=PostProcessor())
+function solve!(m::StaticLinearModel; Assembly=true, post=_NO_POST)
 
     reset!(post)
     U, V = m.spaces
@@ -556,7 +551,7 @@ end
 
 
 
-function solve!(m::StaticLinearModel, b::Vector{Float64}; Assembly=true, post=PostProcessor())
+function solve!(m::StaticLinearModel, b::Vector{Float64}; Assembly=true, post=_NO_POST)
 
     reset!(post)
     U, V = m.spaces
@@ -570,7 +565,7 @@ end
 
 
 
-function solve!(m::StaticLinearModel{<:AbstractVector}; Assembly=true, post=PostProcessor())
+function solve!(m::StaticLinearModel{<:AbstractVector}; Assembly=true, post=_NO_POST)
     reset!(post)
     U, V = m.spaces
     U0 = U[1]

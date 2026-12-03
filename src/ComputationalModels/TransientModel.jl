@@ -189,7 +189,7 @@ end
 
 """
     TransientModel(res, jac, U, V, dirichlet; scheme, mass=nothing, damping=nothing, mass_update=:constant,
-                   mass_lumping=false, tangent_update=:iteration, physics=nothing, internal=nothing,
+                   mass_lumping=false, tangent_update=:iteration, physics=nothing, state_updater=nothing,
                    history=nothing, xh, vh=nothing, initial_acceleration=:zero, nls, backend=:lazy,
                    neumann=nothing, injectivity=nothing, energy=nothing, tangent_switch=nothing,
                    kinetic=nothing, stage_energy=nothing)
@@ -213,7 +213,7 @@ unknown with a tangent that depends on the history — assembled once per attemp
 zero guess, no Newton), `:Δt` (linear with a tangent that depends on Δt only — assembled and factorised
 only when Δt changes). Explicit stages use `:Δt` (the mass alone).
 
-`physics` receives `update_time_step!(physics, Δt)` before every attempt; `internal(xh, xh⁻)` is called
+`physics` receives `update_time_step!(physics, Δt)` before every attempt; `state_updater(xh, xh⁻)` is called
 when a step is accepted, with the new state and the state of the previous step, after `post` (the
 post-processing sees the internal variables the residual of the step was evaluated with); `history`
 is a user object available as `ctx.history` and committed with `commit!(history, ctx, xh)` when defined.
@@ -244,7 +244,7 @@ struct TransientModel{R,J,S<:TimeScheme,SP,D,N,AP,H<:StageHistory,C,HK,MF,PH,IN,
     mass_lumping::Bool
     tangent_update::Symbol
     physics::PH
-    internal::IN
+    state_updater::IN
     history::UH
     initial_acceleration::Symbol
     velocity_given::Bool                  # `vh` was given: its Dirichlet values are the initial Dirichlet velocity
@@ -253,12 +253,19 @@ struct TransientModel{R,J,S<:TimeScheme,SP,D,N,AP,H<:StageHistory,C,HK,MF,PH,IN,
         scheme::TimeScheme,
         mass=nothing, damping=nothing, mass_update::Symbol=:constant, mass_lumping::Bool=false,
         tangent_update::Symbol=:iteration,
-        physics=nothing, internal=nothing, history=nothing,
+        physics=nothing, state_updater=nothing, internal=nothing, history=nothing,
         xh::FEFunction=FEFunction(U, zero_free_values(U)), vh=nothing, initial_acceleration::Symbol=:zero,
         nls::NonlinearSolver=NewtonRaphson(LUSolver(); maxiter=10, rtol=1.e-8, verbose=0),
         backend=:lazy, assem_U=nothing, neumann=nothing, injectivity=nothing, energy=nothing, tangent_switch=nothing,
         kinetic=nothing, stage_energy=nothing)
 
+        if internal !== nothing
+            Base.depwarn("`TransientModel(…; internal)` is deprecated: use `state_updater` for the physics of the " *
+                         "model or `solve!(…; on_converged)` for other updates.", :TransientModel)
+            state_updater === nothing ||
+                throw(ArgumentError("HyperFEM: give `state_updater` only (`internal` is its deprecated name)"))
+            state_updater = internal
+        end
         mass_update in (:constant, :step) || error("HyperFEM: mass_update must be :constant or :step (got :$mass_update)")
         tangent_update in (:iteration, :step, :Δt) || error("HyperFEM: tangent_update must be :iteration, :step or :Δt (got :$tangent_update)")
         initial_acceleration in (:zero, :solve) || error("HyperFEM: initial_acceleration must be :zero or :solve (got :$initial_acceleration)")
@@ -319,9 +326,10 @@ struct TransientModel{R,J,S<:TimeScheme,SP,D,N,AP,H<:StageHistory,C,HK,MF,PH,IN,
         caches = TransientStepCache(nls, nls_cache, x, y, assem, bk, stepop, opM, opC, EnergyLog(x, hist.gd))
 
         new{typeof(res),typeof(jac),typeof(scheme),typeof(spaces),typeof(dirbc),typeof(neumann),typeof(applicators),
-            typeof(hist),typeof(caches),typeof(hooks),typeof(mass),typeof(physics),typeof(internal),typeof(history)}(
+            typeof(hist),typeof(caches),typeof(hooks),typeof(mass),typeof(physics),typeof(state_updater),
+            typeof(history)}(
             res, jac, scheme, spaces, dirbc, neumann, applicators, hist, caches, hooks, mass, damping, mass_update,
-            mass_lumping, tangent_update, physics, internal, history, initial_acceleration, vh !== nothing)
+            mass_lumping, tangent_update, physics, state_updater, history, initial_acceleration, vh !== nothing)
     end
 end
 
@@ -523,7 +531,8 @@ end
 #*******************************************************************************
 
 """
-    step!(m::TransientModel, st::TimeStep, stepping; ProjectDirichlet, load, post, presolver, on_bisection, on_reject) -> Bool
+    step!(m::TransientModel, st::TimeStep, stepping; ProjectDirichlet, load, post, presolver, on_bisection, on_reject,
+          on_converged) -> Bool
 
 One attempt of the time loop: the next target of `st` (`next_target!`) from the last accepted
 step; `presolver(t, Δt)` first, `update_time_step!(physics, Δt)`, the Dirichlet values at `load(t)`; then
@@ -532,13 +541,14 @@ Dirichlet projection of the static tangent when `ProjectDirichlet` —, solve, `
 solve bisects the increment (`bisect!`, `on_bisection(t, Δt)`); with `AdaptiveStepping` a step
 whose error estimate exceeds the tolerance is rejected (`reject!`, `on_reject(t, Δt, err)`);
 otherwise the step is accepted: `post(t)` (the state is uₙ₊₁ and the Dirichlet values those of t; the
-velocity and acceleration of the history are still vₙ, aₙ — the commit comes after), `internal(xh, xh⁻)`, the commit of the scheme (history,
-velocities and accelerations, Dirichlet values) and `accept!`. Returns whether the step was
-accepted. On failure or rejection the state, the time, the Dirichlet values and the history are those of
-the last accepted step.
+velocity and acceleration of the history are still vₙ, aₙ — the commit comes after), the
+`state_updater(xh, xh⁻)` of the model, `on_converged(xh, xh⁻)`, the commit of the scheme (history, velocities
+and accelerations, Dirichlet values) and `accept!`. Returns whether the step was accepted. On failure or
+rejection the state, the time, the Dirichlet values and the history are those of the last accepted step.
 """
 function step!(m::TransientModel, st::TimeStep, stepping::TimeControl;
-    ProjectDirichlet::Bool=false, load=identity, post=PostProcessor(), presolver=nothing, on_bisection=nothing, on_reject=nothing)
+    ProjectDirichlet::Bool=false, load=identity, post=_NO_POST, presolver=nothing, on_bisection=nothing,
+    on_reject=nothing, on_converged=nothing)
 
     U = m.spaces[1]
     h = m.hist
@@ -598,7 +608,11 @@ function step!(m::TransientModel, st::TimeStep, stepping::TimeControl;
         _dcopy!(_dirichlet_values(U), h.gd)
         en.tracked && _work_increment!(en, m, tn, t)
         post(t)
-        m.internal === nothing || m.internal(FEFunction(U, x), h.un)
+        if m.state_updater !== nothing || on_converged !== nothing
+            states = (FEFunction(U, x), h.un)
+            _converged_hook(m.state_updater, states)
+            _converged_hook(on_converged, states)
+        end
         commit!(s, h, x, Δt)
         m.history === nothing || commit!(m.history, x, h)
         en.tracked && _energies!(en, m, t)
@@ -877,44 +891,49 @@ end
 
 """
     solve!(m::TransientModel; stepping, ProjectDirichlet=false, load=identity, post, presolver, on_bisection,
-           on_reject) -> (x, flagconv)
+           on_reject, on_converged=nothing) -> (x, flagconv)
 
 Time loop by [`step!`](@ref) from `t0` to `t_end` of `stepping` (a [`TimeStepping`](@ref), an
 [`AdaptiveStepping`](@ref) or a `NamedTuple` `(Δt = …, t_end = …)`). The conditions and loads are taken
 at `load(t)` (`identity`: seconds). `flagconv` is 1 when `t_end` was reached and 0 when the loop was
 exhausted (consecutive bisections or rejections, `Δt < Δtmin`). The initial state is the one of the
-model (`xh`, `vh`); the initial acceleration follows `initial_acceleration`.
+model (`xh`, `vh`); the initial acceleration follows `initial_acceleration`. `on_converged(xh, xh⁻)` is called
+after every accepted step, after the `state_updater` of the model (see `step!`).
 """
 function solve!(m::TransientModel; stepping, ProjectDirichlet::Bool=false, load=identity,
-    post=PostProcessor(), presolver=nothing, on_bisection=nothing, on_reject=nothing)
+    post=_NO_POST, presolver=nothing, on_bisection=nothing, on_reject=nothing, on_converged=nothing)
 
     stepping = as_time_stepping(stepping)
     reset!(post)
-    c = m.caches
-    nls, x = c.nls, c.x
-    verbose = nls_verbosity(nls)
-    nls_reset!(nls)
-    t_run = time()
-    st = TimeStep(stepping)
-    stepping isa AdaptiveStepping && !has_error_estimate(m.scheme) &&
-        error("HyperFEM: $(typeof(m.scheme)) has no local error estimate; use TimeStepping")
-    initialize!(m, st; load)
+    try
+        c = m.caches
+        nls, x = c.nls, c.x
+        verbose = nls_verbosity(nls)
+        nls_reset!(nls)
+        t_run = time()
+        st = TimeStep(stepping)
+        stepping isa AdaptiveStepping && !has_error_estimate(m.scheme) &&
+            error("HyperFEM: $(typeof(m.scheme)) has no local error estimate; use TimeStepping")
+        initialize!(m, st; load)
 
-    flagconv = 1
-    Δtmin, Δtmax = Inf, 0.0
-    while !finished(st, stepping)
-        if step!(m, st, stepping; ProjectDirichlet, load, post, presolver, on_bisection, on_reject)
-            Δtmin, Δtmax = min(Δtmin, st.Δt_prev), max(Δtmax, st.Δt_prev)
+        flagconv = 1
+        Δtmin, Δtmax = Inf, 0.0
+        while !finished(st, stepping)
+            if step!(m, st, stepping; ProjectDirichlet, load, post, presolver, on_bisection, on_reject, on_converged)
+                Δtmin, Δtmax = min(Δtmin, st.Δt_prev), max(Δtmax, st.Δt_prev)
+            end
+            if exhausted(st, stepping)
+                @warn "Time loop exhausted (bisections, rejections or Δt below Δtmin)"
+                flagconv = 0
+                break
+            end
         end
-        if exhausted(st, stepping)
-            @warn "Time loop exhausted (bisections, rejections or Δt below Δtmin)"
-            flagconv = 0
-            break
-        end
+        run_summary_t(verbose, m, st, (Δtmin, Δtmax), time() - t_run)
+        vtk_save(post)
+        return x, flagconv
+    finally
+        _close_writers(post; quiet=true)     # on failure or interruption (no-op after vtk_save)
     end
-    run_summary_t(verbose, m, st, (Δtmin, Δtmax), time() - t_run)
-    vtk_save(post)
-    return x, flagconv
 end
 
 """
@@ -989,3 +1008,5 @@ function _initial_acceleration!(m::TransientModel, t0::Float64, Δt::Float64, lo
     end
     nothing
 end
+
+_has_state_updater(m::TransientModel) = m.state_updater !== nothing

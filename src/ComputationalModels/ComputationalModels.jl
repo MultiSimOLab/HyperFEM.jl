@@ -132,11 +132,24 @@ export get_assemblers
 export get_trial_space
 export get_test_space
 
+include("FieldWriters.jl")
+export FieldWriter
+export write_fields
+public FieldNode, plan_field, field_key, node_values!, field_cells, NotFast
+
 include("PostProcessors.jl")
 export PostProcessor
 export vtk_save
 export get_pvd
 export reset!
+export get_step
+export get_time
+export get_history
+export write_step
+export is_write_step
+export Every
+export At
+public WriteSchedule, due
 export interpolate_L2_field
 export L2_projection
 export component_LInf
