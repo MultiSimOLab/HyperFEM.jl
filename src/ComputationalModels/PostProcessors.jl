@@ -76,16 +76,60 @@ function _save(c::PVDCollection)
 end
 
 # ---------------------------------------------------------------------------------------------------------------
+# When to write
+
+"""
+    WriteSchedule
+
+Steps at which [`write_step`](@ref) writes: [`Every`](@ref), [`At`](@ref), or a tuple of them (any). A new schedule
+is a subtype with a method `due(s, post) -> Bool`.
+"""
+abstract type WriteSchedule end
+
+"`Every(n)`: write at the steps n, 2n, 3n, ..."
+struct Every <: WriteSchedule
+  n::Int
+  Every(n::Integer) = n >= 1 ? new(n) : throw(ArgumentError("HyperFEM: Every(n) needs n >= 1"))
+end
+
+"""
+    At(times)
+
+Write at the first step that reaches each of `times` (stage Λ or time t); `(Every(5), At(1.0))` also writes the end.
+"""
+struct At <: WriteSchedule
+  times::Vector{Float64}
+  At(ts) = new(ts isa Real ? [Float64(ts)] : collect(Float64, ts))
+end
+
+due(s::Every, p) = get_step(p) % s.n == 0
+function due(s::At, p)                              # without state: robust to bisection and to rounding of Λ
+  now = get_time(p)
+  prev = get_step(p) == 1 ? -Inf : p.Λ[end-1]
+  any(t -> (tol = 1e-10 * max(1.0, abs(t)); prev < t - tol <= now), s.times)
+end
+due(s::Tuple, p) = any(x -> due(x, p), s)
+
+const _WRITER_OPTIONS = (:format, :precision, :compress, :async, :maxpending)
+
+struct _StepOutput{S,O<:NamedTuple}                 # schedule, options and writers of `write_step`
+  when::S
+  options::O
+  writers::Dict{String,FieldWriter}
+end
+
+# ---------------------------------------------------------------------------------------------------------------
 # Post-processor
 
 """
-    PostProcessor(f, model; filepath=nothing, name="Results")
+    PostProcessor(f, model; filepath=nothing, name="Results", when=Every(1), writer=(;))
     PostProcessor()
 
 Calls `f(post)` after every converged step of `solve!(model; post)`; a `NamedTuple` returned by `f` is recorded
-(see [`get_history`](@ref)). With `filepath`, `get_pvd(post)` is the ParaView collection `<filepath>/<name>.pvd`,
-written again after every entry. `get_state`, `get_step` and `get_time` give the state, the number and the stage
-(or time) of the step; `post.Λ` holds the stages of the steps. `PostProcessor()` does nothing. Inside a
+(see [`get_history`](@ref)). `get_state`, `get_step` and `get_time` give the state, the number and the stage (or
+time) of the step. With `filepath`, [`write_step`](@ref) writes fields at the steps selected by `when` (`Every`,
+`At`) with the options `writer` of [`FieldWriter`](@ref) (`format`, `precision`, `compress`, `async`, `maxpending`),
+and `get_pvd(post)` is the ParaView collection `<filepath>/<name>.pvd`. `PostProcessor()` does nothing. Inside a
 `StaggeredModel`, the post-processor of an inner model starts again in every pass (output per step: `on_step`).
 """
 struct PostProcessor{M,F} <: AbstractPostProcessor
@@ -96,19 +140,25 @@ struct PostProcessor{M,F} <: AbstractPostProcessor
   pvd::Base.RefValue{Union{Nothing,PVDCollection}}
   Λ::Vector{Float64}
   records::Vector{Tuple{Int,NamedTuple}}         # (step, value returned by the callback)
+  output::_StepOutput
 end
 
-_new_post(model, f, filepath, name) = PostProcessor(model, f, filepath, String(name),
-  Ref{Union{Nothing,PVDCollection}}(nothing), Float64[], Tuple{Int,NamedTuple}[])
+function _new_post(model, f, filepath, name, when, writer)
+  pvd = filepath === nothing ? nothing : PVDCollection(joinpath(filepath, name * ".pvd"))   # saved by `reset!`
+  PostProcessor(model, f, filepath, String(name), Ref{Union{Nothing,PVDCollection}}(pvd), Float64[],
+                Tuple{Int,NamedTuple}[], _StepOutput(when, writer, Dict{String,FieldWriter}()))
+end
 
-PostProcessor() = _new_post(nothing, Returns(nothing), nothing, "Results")
+PostProcessor() = _new_post(nothing, Returns(nothing), nothing, "Results", Every(1), (;))
 
 function PostProcessor(f, model::ComputationalModel; filepath::Union{Nothing,AbstractString}=nothing,
-                       name::AbstractString="Results")
+                       name::AbstractString="Results", when=Every(1), writer::NamedTuple=(;))
   (isempty(name) || occursin('/', name) || occursin('\\', name)) &&
     throw(ArgumentError("HyperFEM: `name` must be a file name without path separators (got \"$name\")"))
+  all(in(_WRITER_OPTIONS), keys(writer)) ||
+    throw(ArgumentError("HyperFEM: the options of `writer` are $(join(_WRITER_OPTIONS, ", ")) (got $(keys(writer)))"))
   # absolute: a change of directory during the run does not move the output
-  _new_post(model, f, filepath === nothing ? nothing : abspath(filepath), name)
+  _new_post(model, f, filepath === nothing ? nothing : abspath(filepath), name, when, writer)
 end
 
 PostProcessor(::ComputationalModel, f; kwargs...) = throw(ArgumentError(
@@ -141,11 +191,16 @@ Empties the stages and the records of `post` and starts its collection again (ca
 reset!(p::PostProcessor{Nothing}) = p
 
 function reset!(p::PostProcessor)
+  _close_writers(p; quiet=true)                     # left by a previous run that did not finish
   empty!(p.Λ)
   empty!(p.records)
-  if p.filepath !== nothing
+  c = p.pvd[]
+  if c !== nothing
     mkpath(p.filepath)
-    p.pvd[] = _save(PVDCollection(joinpath(p.filepath, p.name * ".pvd")))
+    lock(c.lock) do
+      empty!(c.times); empty!(c.files); empty!(c.parts)
+      _save(c)
+    end
   end
   p
 end
@@ -158,13 +213,71 @@ time `t`.
 """
 function get_pvd(p::PostProcessor)
   c = p.pvd[]
-  c === nothing && throw(ArgumentError("HyperFEM: the post-processor has no collection " *
-    "(it needs `filepath`, and it is started by `solve!`)"))
+  c === nothing && throw(ArgumentError("HyperFEM: the post-processor has no collection (it needs `filepath`)"))
   c
 end
 
-"`vtk_save(post)`: nothing to do, the collection of `post` is written after every entry (called by `solve!`)."
-vtk_save(::PostProcessor) = nothing
+"""
+    vtk_save(post::PostProcessor)
+
+Finishes the output of `post`: closes the writers of [`write_step`](@ref), waiting for pending writes, and throws the
+error of a failed write (called by `solve!`; the collection is written after every entry).
+"""
+vtk_save(::PostProcessor{Nothing}) = nothing
+vtk_save(p::PostProcessor) = _close_writers(p; quiet=false)
+
+# on failure or interruption the writers are closed without hiding the original exception
+function _close_writers(p::PostProcessor; quiet::Bool)
+  ws = p.output.writers
+  isempty(ws) && return nothing
+  err = nothing
+  for w in values(ws)
+    try
+      close(w)
+    catch e
+      e isa InterruptException && (empty!(ws); rethrow())
+      if quiet
+        @error "HyperFEM: a write of the post-processor failed" exception = e
+      else
+        err = something(err, e)
+      end
+    end
+  end
+  empty!(ws)
+  err === nothing || throw(err)
+  nothing
+end
+
+"""
+    write_step(post, Ω, "u" => uh, ...; name=post.name)
+    write_step(post, w::FieldWriter, "u" => uh, ...)
+
+Writes the fields at the current step of `post` when the step is selected by its `when` (see
+[`is_write_step`](@ref)): file `<filepath>/<name>_<step>.vtu` (or a step of `<name>.vtkhdf`) added to `get_pvd(post)`
+at the stage or time of the step. The writer of `name` is built at the first call on `Ω`, with the options `writer` of
+`post`, and closed by `solve!`; a writer of the user (`w`) is closed by the user.
+"""
+function write_step(p::PostProcessor, Ω::Triangulation, fields::Pair...; name::AbstractString=p.name)
+  is_write_step(p) || return nothing
+  w = get!(p.output.writers, String(name)) do
+    opts = p.output.options
+    collection = _collection(Val(get(opts, :format, :vtu)), p)
+    FieldWriter(Ω, joinpath(p.filepath, name); opts..., collection)
+  end
+  w.Ω === Ω || throw(ArgumentError("HyperFEM: \"$name\" is written on another triangulation: give it its own `name`"))
+  write_fields(w, get_time(p), fields...; index=get_step(p))
+end
+
+function write_step(p::PostProcessor, w::FieldWriter, fields::Pair...)
+  due(p.output.when, p) || return nothing
+  write_fields(w, get_time(p), fields...; index=get_step(p))
+end
+
+_collection(::Val{:vtkhdf}, p) = nothing                  # every step in one file
+_collection(::Val, p) = get_pvd(p)
+
+"`is_write_step(post)`: whether `write_step` writes at this step (`filepath` given and the step selected by `when`)."
+is_write_step(p::PostProcessor) = p.filepath !== nothing && due(p.output.when, p)
 
 get_state(p::PostProcessor) = get_state(p.model)
 

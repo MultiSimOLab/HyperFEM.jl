@@ -47,13 +47,8 @@ function static_mechanical_neumann_simulation(; backend=:lazy, writevtk=false, v
 
   comp_model = StaticNonlinearModel(res, jac, U, V, D_bc; neumann=N_bc, nls=nls, backend=backend)
 
-  function driverpost_mech(post)
-    writevtk || return
-    file = joinpath(simdir, pname * "_step_$(get_step(post)).vtu")
-    get_pvd(post)[get_time(post)] = createvtk(Ω, file, cellfields=["u" => get_state(post)])
-  end
-
-  post_model = PostProcessor(driverpost_mech, comp_model; filepath = writevtk ? simdir : nothing)
+  driverpost_mech(post) = write_step(post, Ω, "u" => get_state(post))     # writes only with `filepath`
+  post_model = PostProcessor(driverpost_mech, comp_model; filepath = writevtk ? simdir : nothing, name=pname)
 
   @timeit pname begin
     x = solve!(comp_model; stepping=(nsteps=8, maxbisec=0), post=post_model)

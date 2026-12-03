@@ -48,13 +48,8 @@ function static_mechanical_dirichlet_simulation(; backend=:lazy, writevtk=false,
 
   comp_model = StaticNonlinearModel(res, jac, U, V, D_bc; nls=nls, backend=backend)
 
-  function driverpost_mech(post)
-    writevtk || return
-    file = joinpath(simdir, pname * "_step_$(get_step(post)).vtu")
-    get_pvd(post)[get_time(post)] = createvtk(Ω, file, cellfields=["u" => get_state(post)])
-  end
-
-  post_model = PostProcessor(driverpost_mech, comp_model; filepath = writevtk ? simdir : nothing)
+  driverpost_mech(post) = write_step(post, Ω, "u" => get_state(post))     # writes only with `filepath`
+  post_model = PostProcessor(driverpost_mech, comp_model; filepath = writevtk ? simdir : nothing, name=pname)
 
   @timeit pname begin
     x, flag = solve!(comp_model; stepping=(nsteps=10, maxbisec=10), post=post_model,ProjectDirichlet=true)

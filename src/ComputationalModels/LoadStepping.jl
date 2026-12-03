@@ -161,31 +161,35 @@ function solve!(m::StaticNonlinearModel;
 
     stepping = as_stepping(stepping)
     reset!(post)
-    flagconv = 1 # convergence flag 0 (max bisections) 1 (max steps)
-    U = m.spaces[1]
-    app_U = m.applicators[1]
-    TrialFESpace!(U, app_U, load(0.0); stage=0.0)
-    c = m.caches
-    nls, x, x⁻ = c.nls, c.x, c.x⁻
-    verbose = nls_verbosity(nls)
-    nls_reset!(nls)
-    t_run = time()
+    try
+        flagconv = 1 # convergence flag 0 (max bisections) 1 (max steps)
+        U = m.spaces[1]
+        app_U = m.applicators[1]
+        TrialFESpace!(U, app_U, load(0.0); stage=0.0)
+        c = m.caches
+        nls, x, x⁻ = c.nls, c.x, c.x⁻
+        verbose = nls_verbosity(nls)
+        nls_reset!(nls)
+        t_run = time()
 
-    st = LoadStep(stepping)
-    RestartState && fill!(x, zero(eltype(x)))     # not `x .*= 0`: a NaN of a diverged run would survive it
-    x⁻ .= x
+        st = LoadStep(stepping)
+        RestartState && fill!(x, zero(eltype(x)))     # not `x .*= 0`: a NaN of a diverged run would survive it
+        x⁻ .= x
 
-    while !finished(st)
-        step!(m, st, stepping; ProjectDirichlet, load, post, presolver, on_bisection, on_converged)
-        if st.nbisect > stepping.maxbisec
-            @warn "Maximum number of bisections reached"
-            flagconv = 0
-            break
+        while !finished(st)
+            step!(m, st, stepping; ProjectDirichlet, load, post, presolver, on_bisection, on_converged)
+            if st.nbisect > stepping.maxbisec
+                @warn "Maximum number of bisections reached"
+                flagconv = 0
+                break
+            end
         end
+
+        run_summary(verbose, nls, st.Λ, st.nsteps, st.nbisect_total, time() - t_run)
+        vtk_save(post)
+
+        return x, flagconv
+    finally
+        _close_writers(post; quiet=true)     # on failure or interruption (no-op after vtk_save)
     end
-
-    run_summary(verbose, nls, st.Λ, st.nsteps, st.nbisect_total, time() - t_run)
-    vtk_save(post)
-
-    return x, flagconv
 end

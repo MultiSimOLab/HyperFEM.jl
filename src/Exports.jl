@@ -205,6 +205,10 @@ end
 @publish ComputationalModels  get_step
 @publish ComputationalModels  get_time
 @publish ComputationalModels  get_history
+@publish ComputationalModels  write_step
+@publish ComputationalModels  is_write_step
+@publish ComputationalModels  Every
+@publish ComputationalModels  At
 @publish ComputationalModels  StaggeredModel
 @publish ComputationalModels  StaggeredStepping
 @publish ComputationalModels  StaggeredLog
