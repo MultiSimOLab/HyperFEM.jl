@@ -905,31 +905,35 @@ function solve!(m::TransientModel; stepping, ProjectDirichlet::Bool=false, load=
 
     stepping = as_time_stepping(stepping)
     reset!(post)
-    c = m.caches
-    nls, x = c.nls, c.x
-    verbose = nls_verbosity(nls)
-    nls_reset!(nls)
-    t_run = time()
-    st = TimeStep(stepping)
-    stepping isa AdaptiveStepping && !has_error_estimate(m.scheme) &&
-        error("HyperFEM: $(typeof(m.scheme)) has no local error estimate; use TimeStepping")
-    initialize!(m, st; load)
+    try
+        c = m.caches
+        nls, x = c.nls, c.x
+        verbose = nls_verbosity(nls)
+        nls_reset!(nls)
+        t_run = time()
+        st = TimeStep(stepping)
+        stepping isa AdaptiveStepping && !has_error_estimate(m.scheme) &&
+            error("HyperFEM: $(typeof(m.scheme)) has no local error estimate; use TimeStepping")
+        initialize!(m, st; load)
 
-    flagconv = 1
-    Δtmin, Δtmax = Inf, 0.0
-    while !finished(st, stepping)
-        if step!(m, st, stepping; ProjectDirichlet, load, post, presolver, on_bisection, on_reject, on_converged)
-            Δtmin, Δtmax = min(Δtmin, st.Δt_prev), max(Δtmax, st.Δt_prev)
+        flagconv = 1
+        Δtmin, Δtmax = Inf, 0.0
+        while !finished(st, stepping)
+            if step!(m, st, stepping; ProjectDirichlet, load, post, presolver, on_bisection, on_reject, on_converged)
+                Δtmin, Δtmax = min(Δtmin, st.Δt_prev), max(Δtmax, st.Δt_prev)
+            end
+            if exhausted(st, stepping)
+                @warn "Time loop exhausted (bisections, rejections or Δt below Δtmin)"
+                flagconv = 0
+                break
+            end
         end
-        if exhausted(st, stepping)
-            @warn "Time loop exhausted (bisections, rejections or Δt below Δtmin)"
-            flagconv = 0
-            break
-        end
+        run_summary_t(verbose, m, st, (Δtmin, Δtmax), time() - t_run)
+        vtk_save(post)
+        return x, flagconv
+    finally
+        _close_writers(post; quiet=true)     # on failure or interruption (no-op after vtk_save)
     end
-    run_summary_t(verbose, m, st, (Δtmin, Δtmax), time() - t_run)
-    vtk_save(post)
-    return x, flagconv
 end
 
 """

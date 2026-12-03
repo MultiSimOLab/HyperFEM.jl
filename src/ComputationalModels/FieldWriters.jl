@@ -273,6 +273,11 @@ function plan_field(w, f::Gridap.CellData.OperationCellField, allow_outside=fals
   _OpNode{typeof(op),typeof(args),T}(op, args, loc, Vector{T}(undef, loc === :cell ? ncells(w.mesh) : npoints(w.mesh)))
 end
 
+const _STATE = "FieldWriter: a CellState holds values at integration points: project it to an FE space first " *
+               "(L2_projection or interpolate_L2_field)"
+field_key(::Gridap.CellData.CellState) = throw(ArgumentError(_STATE))
+plan_field(w, ::Gridap.CellData.CellState, allow_outside=false) = throw(ArgumentError(_STATE))
+
 function plan_field(w, f, allow_outside=false)
   c = _constant(f)
   c === nothing || return _ConstNode(c, :any)

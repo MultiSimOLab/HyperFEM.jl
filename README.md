@@ -94,11 +94,11 @@ nls_ = NewtonRaphson(LUSolver(); maxiter=20, atol=1.e-10, rtol=1.e-8, verbose=tr
 # Computational model
 comp_model = StaticNonlinearModel(res, jac, U, V, D_bc; nls=nls_)
 
-# Post-processor: called after every converged step; writes the fields and adds them to <simdir>/Results.pvd
+# Post-processor: called after every converged step; writes the fields (<simdir>/Results_0001.vtu, ...) and adds
+# them to <simdir>/Results.pvd
 post_model = PostProcessor(comp_model; filepath=simdir) do post
     uh, φh = get_state(post)
-    file = joinpath(simdir, "step_$(get_step(post)).vtu")
-    get_pvd(post)[get_time(post)] = createvtk(Ω, file, cellfields=["u" => uh, "φ" => φh])
+    write_step(post, Ω, "u" => uh, "φ" => φh)
 end
 
 # Solve
