@@ -416,7 +416,8 @@ end
 
 function _start_queue(::Type{R}, sink, mesh, maxpending) where {R}
   chan = Channel{_Job{R}}(maxpending)
-  q = _Queue{R}(chan, Task(() -> nothing), Channel{Vector{Matrix{R}}}(Inf), Threads.Atomic{Int}(0), ReentrantLock(), nothing)
+  pool = Channel{Vector{Matrix{R}}}(Inf)
+  q = _Queue{R}(chan, Task(() -> nothing), pool, Threads.Atomic{Int}(0), ReentrantLock(), nothing)   # task: below
   q.task = Threads.@spawn _writer_loop(q, sink, mesh)
   q
 end
