@@ -43,7 +43,8 @@ is updated.
 A material whose response depends on the time step (visco-elasticity, visco-plasticity) takes `physics` and
 `t_end`, the time the load takes from Λ = 0 to Λ = 1 (from t = 0): the driver calls `update_time_step!(physics,
 t_end ΔΛ)` before every attempt, also after a bisection or a cut of the Dirichlet projection, so a bisected step
-lasts half the time. A time step set by hand before `solve!` would stay the same in a bisected step. Inner models
+lasts half the time (set an initial time step anyway, as in `TransientModel`: the model is assembled once when it is
+built). A time step set by hand before `solve!` alone would stay the same in a bisected step. Inner models
 of a `StaggeredModel` cannot take `physics` (their load is not the physical time): set the time step in the
 `presolver` of the staggered `solve!`.
 

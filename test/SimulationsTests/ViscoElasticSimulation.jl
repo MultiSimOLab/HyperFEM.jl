@@ -11,9 +11,9 @@ in `CellState`s (`KernelState`s with `backend = :compiled`, updated by the engin
 selects the time loop: `:transient` — `TransientModel` with the `QuasiStatic` scheme, the viscous
 constitutive update through the `physics`/`state_updater` hooks and the state of the previous step through
 `ctx.u⁻`; `:static` — the load-step loop of `StaticNonlinearModel` with the load factor as time and the
-state update in its `state_updater` hook. `nls` replaces the Newton solver and `stepping`
-the stepping of the driver (tests force failed attempts with them). Returns the axial
-stretch and the mean first Piola stress on the moving face per step.
+state update in its `state_updater` hook, the time step of the physics through `physics` and `t_end`.
+`nls` replaces the Newton solver and `stepping` the stepping of the driver (tests force failed attempts with
+them). Returns the axial stretch and the mean first Piola stress on the moving face per step.
 """
 # `wrap` builds the constitutive model from the viscous one (`identity`: the viscous model itself)
 function visco_elastic_simulation(; wrap=identity, backend=:lazy, driver=:transient, t_end=2, writevtk=false, verbose=false, nls=nothing, stepping=nothing)

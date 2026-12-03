@@ -291,18 +291,19 @@ _injectivity_hook(dΩ::Measure) = (dΩ, nothing)
 _injectivity_hook(inj::Tuple{Measure,Int}) = inj
 _injectivity_hook(inj) = error("HyperFEM: `injectivity` must be a Measure or a tuple (Measure, field index); got $(typeof(inj))")
 
-# A hook of the converged steps, called with the FE functions `(xh, xh⁻)` of the model (the same objects)
-# the load of the static driver takes the time t_end (from t = 0): a step of stage ΔΛ lasts t_end ΔΛ
+# The load of the static driver takes the time t_end (from t = 0): a step of stage ΔΛ lasts t_end ΔΛ
 _loading_time(::Nothing, ::Nothing) = nothing
 _loading_time(physics, ::Nothing) = throw(ArgumentError(
   "HyperFEM: `physics` needs `t_end`, the time the load takes (Δt = t_end ΔΛ)"))
-_loading_time(::Nothing, t_end) = throw(ArgumentError("HyperFEM: `t_end` needs `physics`, the model of the time step"))
-_loading_time(physics, t_end::Real) =
-  t_end > 0 ? Float64(t_end) : throw(ArgumentError("HyperFEM: `t_end` must be positive (got $t_end)"))
+_loading_time(::Nothing, ::Any) = throw(ArgumentError("HyperFEM: `t_end` needs `physics`, the model of the time step"))
+_loading_time(physics::PhysicalModel, t_end::Real) = 0 < t_end < Inf ? Float64(t_end) :
+  throw(ArgumentError("HyperFEM: `t_end` must be positive and finite (got $t_end)"))
+_loading_time(physics, t_end) = throw(ArgumentError("HyperFEM: `physics` is a PhysicalModel and `t_end` a number"))
 
-_time_step!(::Nothing, t_end, ΔΛ) = nothing
+_time_step!(::Nothing, ::Nothing, ΔΛ) = nothing
 _time_step!(physics, t_end::Float64, ΔΛ) = (update_time_step!(physics, t_end * ΔΛ); nothing)
 
+# A hook of the converged steps, called with the FE functions `(xh, xh⁻)` of the model (the same objects)
 _converged_hook(::Nothing, states) = nothing
 _converged_hook(f, states) = (f(states...); nothing)
 
