@@ -109,6 +109,10 @@ HyperFEM.ComputationalModels.nls_iterations(s::FailingNewton) = HyperFEM.Computa
         @test length(σf) == length(r[b][2]) + 1
         @test σf[1:4] == r[b][2][1:4]
         @test abs(σf[end] - r[b][2][end]) ≤ 1e-3 * abs(r[b][2][end])
+        # the static driver with the same failure: the viscous time step follows the bisected load step
+        nls = FailingNewton(NewtonRaphson(LUSolver(); maxiter=20, atol=1e-6, rtol=1e-6, verbose=0), [5])
+        _, σs = visco_elastic_simulation(; backend=b, driver=:static, nls, stepping=(nsteps=40, maxbisec=1, grow=2.0))
+        @test norm(σs - σf) ≤ 1e-10 * norm(σf)
       end
     end
   end

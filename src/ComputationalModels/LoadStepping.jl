@@ -94,12 +94,14 @@ function step!(m::StaticNonlinearModel, st::LoadStep, stepping::LoadStepping;
         Λ = min(1.0, Λ)
     end
     _hook(presolver, st.Λ, ∆Λ)
+    _time_step!(m.hooks.physics, m.hooks.t_end, ∆Λ)       # the time step of the attempt (bisections included)
     α = ProjectDirichlet ? dirichlet_preconditioning!(x, m, Λ, ∆Λ, nls, load) : 1.0
     # a zero safe load factor would leave the stage where it is forever
     α > 0 || error("HyperFEM: the Dirichlet projection at Λ = $(st.Λ) gives a zero safe load factor (α = $α): the " *
                    "state already violates the injectivity bound of the line search along the Dirichlet increment")
     Λ -= ∆Λ
     ∆Λ = α * ∆Λ
+    α < 1 && _time_step!(m.hooks.physics, m.hooks.t_end, ∆Λ)  # the projection cut the increment
     Un === U || TrialFESpace!(Un, app_Un, load(Λ); stage=Λ)      # the same space is set at the target stage below
     Λ += ∆Λ
     TrialFESpace!(U, app_U, load(Λ); stage=Λ)
