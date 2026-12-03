@@ -17,11 +17,10 @@ mutable struct PVDCollection
   path::String
   times::Vector{Float64}
   files::Vector{String}
-  parts::Vector{Int}
   lock::ReentrantLock             # entries may come from the tasks of asynchronous writers
 end
 
-PVDCollection(path::AbstractString) = PVDCollection(String(path), Float64[], String[], Int[], ReentrantLock())
+PVDCollection(path::AbstractString) = PVDCollection(String(path), Float64[], String[], ReentrantLock())
 
 Base.length(c::PVDCollection) = length(c.times)
 
@@ -35,13 +34,12 @@ function _add!(c::PVDCollection, file, t)
   rel = relpath(abspath(file), dirname(abspath(c.path)))
   any(i -> c.times[i] == tf && c.files[i] == rel, eachindex(c.times)) &&
     throw(ArgumentError("HyperFEM: the collection already has $rel at time $(_fmt(tf)): give each file its own name"))
-  push!(c.parts, count(==(tf), c.times))
   push!(c.times, tf)
   push!(c.files, rel)
   try
     _save(c)
   catch
-    pop!(c.parts); pop!(c.times); pop!(c.files)       # an entry that is not on disk is not in the collection
+    pop!(c.times); pop!(c.files)       # an entry that is not on disk is not in the collection
     rethrow()
   end
 end
@@ -65,7 +63,10 @@ function _save(c::PVDCollection)
     println(io, "<?xml version=\"1.0\" encoding=\"utf-8\"?>")
     println(io, "<VTKFile type=\"Collection\" version=\"1.0\" byte_order=\"LittleEndian\">")
     println(io, "  <Collection>")
-    for (t, part, f) in zip(c.times, c.parts, c.files)
+    order = sortperm(collect(zip(c.times, c.files)))   # parts of a time by file name, whatever order they came in
+    for (k, i) in enumerate(order)
+      t, f = c.times[i], c.files[i]
+      part = count(j -> c.times[order[j]] == t, 1:k-1)
       println(io, "    <DataSet timestep=\"", _fmt(t), "\" part=\"", part, "\" file=\"", _escape(f), "\"/>")
     end
     println(io, "  </Collection>")
@@ -95,22 +96,43 @@ end
 """
     At(times)
 
-Write at the first step that reaches each of `times` (stage Λ or time t); `(Every(5), At(1.0))` also writes the end.
+Write at the first step that reaches each of `times` (stage Λ or time t): `(Every(5), At(1.0))` also writes the
+last step of a load stepping that reaches Λ = 1 (`At(t_end)` in time).
 """
 struct At <: WriteSchedule
   times::Vector{Float64}
-  At(ts) = new(ts isa Real ? [Float64(ts)] : collect(Float64, ts))
+  function At(ts)
+    v = ts isa Real ? [Float64(ts)] : all(x -> x isa Real, ts) ? collect(Float64, ts) : Float64[NaN]
+    all(isfinite, v) && !isempty(v) || throw(ArgumentError("HyperFEM: At needs finite times (got $ts)"))
+    new(v)
+  end
 end
 
 due(s::Every, p) = get_step(p) % s.n == 0
 function due(s::At, p)                              # without state: robust to bisection and to rounding of Λ
   now = get_time(p)
   prev = get_step(p) == 1 ? -Inf : p.Λ[end-1]
-  any(t -> (tol = 1e-10 * max(1.0, abs(t)); prev < t - tol <= now), s.times)
+  any(t -> (tol = 1e-9 * abs(t); prev < t - tol <= now), s.times)   # relative: also for small times
 end
 due(s::Tuple, p) = any(x -> due(x, p), s)
 
+"`due(s::WriteSchedule, post) -> Bool`: whether the schedule `s` selects the current step of `post`."
+due
+
 const _WRITER_OPTIONS = (:format, :precision, :compress, :async, :maxpending)
+
+# a wrong schedule or writer option is an error when the post-processor is built, not after the first steps
+_check_when(w::WriteSchedule) = w
+_check_when(w::Tuple{WriteSchedule,Vararg{WriteSchedule}}) = w
+_check_when(w) = throw(ArgumentError("HyperFEM: `when` is Every(n), At(times) or a tuple of them (got $w)"))
+function _check_writer(o::NamedTuple)
+  all(in(_WRITER_OPTIONS), keys(o)) ||
+    throw(ArgumentError("HyperFEM: the options of `writer` are $(join(_WRITER_OPTIONS, ", ")) (got $(keys(o)))"))
+  get(o, :format, :vtu) in (:vtu, :vtkhdf) && get(o, :precision, Float64) in (Float32, Float64) &&
+    get(o, :compress, false) isa Bool && get(o, :async, false) isa Bool && get(o, :maxpending, 2) isa Integer ||
+    throw(ArgumentError("HyperFEM: wrong value of an option of `writer` (got $o)"))
+  o
+end
 
 struct _StepOutput{S,O<:NamedTuple}                 # schedule, options and writers of `write_step`
   when::S
@@ -155,8 +177,7 @@ function PostProcessor(f, model::ComputationalModel; filepath::Union{Nothing,Abs
                        name::AbstractString="Results", when=Every(1), writer::NamedTuple=(;))
   (isempty(name) || occursin('/', name) || occursin('\\', name)) &&
     throw(ArgumentError("HyperFEM: `name` must be a file name without path separators (got \"$name\")"))
-  all(in(_WRITER_OPTIONS), keys(writer)) ||
-    throw(ArgumentError("HyperFEM: the options of `writer` are $(join(_WRITER_OPTIONS, ", ")) (got $(keys(writer)))"))
+  _check_when(when); _check_writer(writer)
   # absolute: a change of directory during the run does not move the output
   _new_post(model, f, filepath === nothing ? nothing : abspath(filepath), name, when, writer)
 end
@@ -198,7 +219,7 @@ function reset!(p::PostProcessor)
   if c !== nothing
     mkpath(p.filepath)
     lock(c.lock) do
-      empty!(c.times); empty!(c.files); empty!(c.parts)
+      empty!(c.times); empty!(c.files)
       _save(c)
     end
   end
@@ -224,6 +245,7 @@ Finishes the output of `post`: closes the writers of [`write_step`](@ref), waiti
 error of a failed write (called by `solve!`; the collection is written after every entry).
 """
 vtk_save(::PostProcessor{Nothing}) = nothing
+_close_writers(::AbstractPostProcessor; quiet::Bool) = nothing
 vtk_save(p::PostProcessor) = _close_writers(p; quiet=false)
 
 # on failure or interruption the writers are closed without hiding the original exception
@@ -235,11 +257,11 @@ function _close_writers(p::PostProcessor; quiet::Bool)
     try
       close(w)
     catch e
-      e isa InterruptException && (empty!(ws); rethrow())
-      if quiet
+      e isa InterruptException && rethrow()        # the writers left are closed by the `finally` or by `reset!`
+      if quiet || err !== nothing
         @error "HyperFEM: a write of the post-processor failed" exception = e
       else
-        err = something(err, e)
+        err = e
       end
     end
   end
@@ -253,9 +275,9 @@ end
     write_step(post, w::FieldWriter, "u" => uh, ...)
 
 Writes the fields at the current step of `post` when the step is selected by its `when` (see
-[`is_write_step`](@ref)): file `<filepath>/<name>_<step>.vtu` (or a step of `<name>.vtkhdf`) added to `get_pvd(post)`
-at the stage or time of the step. The writer of `name` is built at the first call on `Ω`, with the options `writer` of
-`post`, and closed by `solve!`; a writer of the user (`w`) is closed by the user.
+[`is_write_step`](@ref)): file `<filepath>/<name>_<step>.vtu`, added to `get_pvd(post)` at the stage or time of
+the step, or a new step of `<filepath>/<name>.vtkhdf`. The writer of `name` is built at the first call on `Ω`, with
+the options `writer` of `post`, and closed by `solve!`; a writer of the user (`w`) is closed by the user.
 """
 function write_step(p::PostProcessor, Ω::Triangulation, fields::Pair...; name::AbstractString=p.name)
   is_write_step(p) || return nothing
@@ -269,7 +291,7 @@ function write_step(p::PostProcessor, Ω::Triangulation, fields::Pair...; name::
 end
 
 function write_step(p::PostProcessor, w::FieldWriter, fields::Pair...)
-  due(p.output.when, p) || return nothing
+  is_write_step(p) || return nothing
   write_fields(w, get_time(p), fields...; index=get_step(p))
 end
 
@@ -277,7 +299,7 @@ _collection(::Val{:vtkhdf}, p) = nothing                  # every step in one fi
 _collection(::Val, p) = get_pvd(p)
 
 "`is_write_step(post)`: whether `write_step` writes at this step (`filepath` given and the step selected by `when`)."
-is_write_step(p::PostProcessor) = p.filepath !== nothing && due(p.output.when, p)
+is_write_step(p::PostProcessor) = p.filepath !== nothing && get_step(p) > 0 && due(p.output.when, p)
 
 get_state(p::PostProcessor) = get_state(p.model)
 
