@@ -24,9 +24,7 @@ end
 struct WriterMesh{C<:AbstractVector{<:WriteVTK.MeshCell},V}
   points::Matrix{Float64}          # 3 × np (always Float64)
   cn::Matrix{Int32}                # nv × nc: writer point of each vertex of each cell, in Gridap's vertex order
-  conn::Vector{Int}                # 0-based connectivity, VTK order
   nv::Int
-  ctype::UInt8                     # VTK cell type
   cells::C                         # concrete element type: WriteVTK is slow with an abstract one
   verts::V                         # reference coordinates of the vertices (Gridap order)
 end
@@ -60,13 +58,9 @@ function WriterMesh(Ω::Triangulation)
   p = get_polytope(only(reffes))
   perm, wt = _vtk_order(p)
   cn, pts = _mesh_arrays(get_node_coordinates(grid), get_cell_node_ids(grid), num_vertices(p))
-  nv, nc = size(cn)
-  conn = Vector{Int}(undef, nv * nc)
-  for c in 1:nc, a in 1:nv
-    conn[(c-1)*nv+a] = cn[perm[a], c] - 1
-  end
+  nv = size(cn, 1)
   cells = _mesh_cells(wt, cn, perm, Val(nv))
-  WriterMesh(pts, cn, conn, nv, UInt8(wt.vtk_id), cells, get_vertex_coordinates(p))
+  WriterMesh(pts, cn, nv, cells, get_vertex_coordinates(p))
 end
 
 # function barrier (the cell type is only known at run time)
@@ -163,13 +157,17 @@ function _constant(f)
   v isa Gridap.Fields.ConstantField ? v.value : nothing
 end
 
-_basis_valtype(::Gridap.ReferenceFEs.LagrangianDofBasis{P,V}) where {P,V} =
-  V <: MultiValue ? Gridap.TensorValues.change_eltype(V, Float64) : Float64
+function _basis_valtype(::Gridap.ReferenceFEs.LagrangianDofBasis{P,V}) where {P,V}
+  V <: MultiValue && return Gridap.TensorValues.change_eltype(V, Float64)
+  V <: Real || throw(NotFast("values of type $V"))
+  Float64
+end
 _dof_component(x::MultiValue, k) = x.data[k]
 _dof_component(x, k) = x
 
 function _dof_ids(w, V, allow_outside)
   mesh = w.mesh
+  V isa Gridap.FESpaces.FESpaceWithLinearConstraints && throw(NotFast("a space with linear constraints"))
   c2f = field_cells(w, get_triangulation(V))
   b = get_data(get_fe_dof_basis(V))[1]
   b isa Gridap.ReferenceFEs.LagrangianDofBasis || throw(NotFast("not a Lagrangian space"))
@@ -182,6 +180,8 @@ function _dof_ids(w, V, allow_outside)
                           _point_ids(mesh, cd, n2d, Int.(v2n), Val(K), c2f, allow_outside)
   ids, v2n === nothing ? :cell : :point, T
 end
+
+const _MAX_SPACES = 16
 
 const _OUTSIDE = "FieldWriter: a field is not defined on every cell of Ω; write it on its own triangulation"
 
@@ -248,12 +248,14 @@ end
 
 Plan to evaluate `f` from its degrees of freedom on the mesh of `w`. Throws [`NotFast`](@ref) when there is no fast
 path. With `allow_outside`, cells of `w` outside the triangulation of `f` are left at zero instead of an error.
+A new kind of field defines the method with the three arguments (operations call it with `allow_outside`).
 """
 function plan_field(w, f::Gridap.FESpaces.SingleFieldFEFunction, allow_outside=false)
   V = get_fe_space(f)
-  ids, loc, T = get!(w.plans.dof_ids, (objectid(V), allow_outside)) do
-    _dof_ids(w, V, allow_outside)
-  end
+  cache = w.plans.dof_ids
+  key = (objectid(V), allow_outside)
+  haskey(cache, key) || length(cache) < _MAX_SPACES || empty!(cache)   # a new space at every step: no growth
+  ids, loc, T = get!(() -> _dof_ids(w, V, allow_outside), cache, key)
   _Leaf{typeof(f),T}(f, ids, loc, zeros(size(ids)))
 end
 
@@ -263,7 +265,11 @@ function plan_field(w, f::Gridap.CellData.OperationCellField, allow_outside=fals
   length(locs) == 1 || throw(NotFast("operation on fields at different locations (cell and point)"))
   loc = only(locs)
   op = _op(f)
-  T = typeof(op(map(a -> zero(eltype(a)), args)...))
+  T = try                                           # type of the values, from the operation at zero
+    typeof(op(map(a -> zero(eltype(a)), args)...))
+  catch
+    throw(NotFast("the operation cannot be evaluated at zero"))
+  end
   _OpNode{typeof(op),typeof(args),T}(op, args, loc, Vector{T}(undef, loc === :cell ? ncells(w.mesh) : npoints(w.mesh)))
 end
 
@@ -277,7 +283,8 @@ function _lazy_plan(w, f)
   f isa CellField || (f = CellField(f, w.Ω))        # a function of x, as createvtk accepts
   m = w.mesh
   pts = Gridap.CellData.CellPoint(Gridap.Arrays.Fill(m.verts, ncells(m)), w.Ω, ReferenceDomain())
-  T = typeof(first(f(pts))[1])
+  T0 = typeof(first(f(pts))[1])
+  T = T0 <: Real ? float(T0) : T0                   # averages of integers (material ids) are not integers
   cnt = zeros(Int32, npoints(m))
   for j in m.cn
     cnt[j] += 1
@@ -369,7 +376,7 @@ end
 Writes fields on `Ω` (one cell type, cells of the dimension of the space) to `<base>_<index>.vtu` with
 [`write_fields`](@ref). The mesh is built once, with one point per vertex, and the values of FE functions (and of
 pointwise operations on them) are read from their degrees of freedom; other fields are evaluated by Gridap at the
-vertices and averaged, with a warning. `collection`: each file is added at its time (e.g. `get_pvd(post)`).
+vertices and averaged, with a warning. `collection`: each file is added as `collection[t] = file` (`get_pvd(post)`).
 `precision = Float32` halves the files; `compress` uses zlib. `close(w)` when done.
 """
 mutable struct FieldWriter{R,T<:Triangulation,M<:WriterMesh,S}

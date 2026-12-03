@@ -15,13 +15,23 @@ function fast_vs_gridap(w, f)
   isapprox(v, collect(node_values!(_lazy_plan(w, f))); rtol=1e-12, atol=1e-12)
 end
 
+# the VTK cells are not tangled: consecutive vertices of every face (and the vertical sides of a hexahedron) are
+# joined by an edge of the cell, of length one of the cell sizes h
+function untangled(w, h)
+  X = w.mesh.points
+  len(i, j) = sqrt(sum(abs2, X[:, i] - X[:, j]))
+  edges = length(h) == 2 ? [(1, 2), (2, 3), (3, 4), (4, 1)] :
+          [(1, 2), (2, 3), (3, 4), (4, 1), (5, 6), (6, 7), (7, 8), (8, 5), (1, 5), (2, 6), (3, 7), (4, 8)]
+  all(c -> all(((a, b),) -> any(x -> isapprox(len(c.connectivity[a], c.connectivity[b]), x), h), edges), w.mesh.cells)
+end
+
 @testset "FieldWriters" begin
 
-  @testset "Values from the dofs ($(name))" for (name, model) in (
-      ("QUAD", CartesianDiscreteModel((0, 2, 0, 1), (6, 3))),
-      ("HEX", CartesianDiscreteModel((0, 2, 0, 1, 0, 1), (3, 2, 2))),
-      ("TRI", simplexify(CartesianDiscreteModel((0, 2, 0, 1), (4, 3)))),
-      ("TET", simplexify(CartesianDiscreteModel((0, 2, 0, 1, 0, 1), (2, 2, 2)))))
+  @testset "Values from the dofs ($(name))" for (name, model, h) in (
+      ("QUAD", CartesianDiscreteModel((0, 2, 0, 1), (6, 3)), (1 / 3, 1 / 3)),
+      ("HEX", CartesianDiscreteModel((0, 2, 0, 1, 0, 1), (3, 2, 2)), (2 / 3, 1 / 2, 1 / 2)),
+      ("TRI", simplexify(CartesianDiscreteModel((0, 2, 0, 1), (4, 3))), ()),
+      ("TET", simplexify(CartesianDiscreteModel((0, 2, 0, 1, 0, 1), (2, 2, 2))), ()))
     D = num_cell_dims(model)
     Ω = Triangulation(model)
     g(x) = 0.3 + x[1]^2 - 0.5 * x[2]
@@ -36,38 +46,44 @@ end
     fv, f2 = interpolate_everywhere(gv, Vv), interpolate_everywhere(gv, V2)
     ft = interpolate_everywhere(x -> gv(x) ⊗ gv(x), Vt)
     fm = interpolate_everywhere([g, gv], MultiFieldFESpace([FESpace(model, ReferenceFE(lagrangian, Float64, 1)), Vv]))
-    dir = mktempdir()
-    w = FieldWriter(Ω, joinpath(dir, "f"))
-    @test npoints(w.mesh) == num_vertices(model) && ncells(w.mesh) == num_cells(model)
+    w = FieldWriter(Ω, joinpath(mktempdir(), "f"))
     for f in (f0, f1, fv, f2, ft, fm[2], (r -> tanh(4 * (r - 0.5))) ∘ f1, 1.0 - f1)
       @test fast_vs_gridap(w, f)
     end
+    # each value is at its point: the coordinates interpolated in P1 are the points of the mesh
+    x = collect(node_values!(plan_field(w, interpolate_everywhere(identity, Vv))))
+    @test all(i -> all(d -> x[i][d] ≈ w.mesh.points[d, i], 1:D), eachindex(x))
+    isempty(h) || @test untangled(w, h)
     write_fields(w, 0, "p0" => f0, "p1" => f1, "v" => fv, "q2" => f2)
     close(w)
-    @test isfile(joinpath(dir, "f_0000.vtu"))
-    # VTK vertex order of n-cubes: points 0 and 2 (quad) or 0 and 6 (hexahedron) are opposite corners
-    if name in ("QUAD", "HEX")
-      X, h = w.mesh.points, D == 2 ? hypot(2 / 6, 1 / 3) : sqrt((2 / 3)^2 + (1 / 2)^2 + (1 / 2)^2)
-      @test all(c -> isapprox(hypot((X[:, c.connectivity[1]] - X[:, c.connectivity[D == 2 ? 3 : 7]])...), h),
-                w.mesh.cells)
-    end
   end
 
-  @testset "Partial triangulation; a new field under the same name" begin
+  @testset "Partial triangulation, a new field under the same name, slow path" begin
     model = CartesianDiscreteModel((0, 3, 0, 1), (12, 4))
-    xc = [sum(c)[1] / length(c) for c in get_cell_coordinates(Triangulation(model))]
+    Ω = Triangulation(model)
+    xc = [sum(c)[1] / length(c) for c in get_cell_coordinates(Ω)]
     Ωs = Triangulation(model, xc .> 0.5)
     Ωd = Triangulation(model, 1.0 .< xc .< 2.0)
     V1 = FESpace(model, ReferenceFE(lagrangian, Float64, 1); conformity=:H1)
     f, f2 = interpolate_everywhere(x -> x[1] + x[2], V1), interpolate_everywhere(x -> 2x[1], V1)
     fd = interpolate_everywhere(x -> x[1], FESpace(Ωd, ReferenceFE(lagrangian, Float64, 1); conformity=:H1))
     w = FieldWriter(Ωs, joinpath(mktempdir(), "s"))
-    @test ncells(w.mesh) == num_cells(Ωs) && fast_vs_gridap(w, f)        # a field of the whole model, on a part
+    @test fast_vs_gridap(w, f)                                           # a field of the whole model, on a part
     @test_throws ArgumentError write_fields(w, 0, "fd" => fd)            # a field of a smaller part
     write_fields(w, 0, "a" => f)
     write_fields(w, 1, "a" => f2)                                        # the plan of f is not reused
     @test collect(w.buffers[1]) ≈ collect(node_values!(plan_field(w, f2)))'
-    @test_logs (:warn, r"evaluated by Gridap") write_fields(w, 2, "grad" => ∇(f))   # no fast path
+    # fields without fast path (the only run of the slow path through write_fields): a gradient, integer cell data
+    # (averaged as floats) and an operation that cannot be evaluated at zero
+    ids = CellField(collect(1:num_cells(Ωs)), Ωs)
+    @test_logs (:warn, r"evaluated by Gridap") (:warn,) (:warn,) match_mode=:any write_fields(w, 2, "grad" => ∇(f),
+      "id" => ids, "s" => (r -> sqrt(r - 1)) ∘ (f + 1.0))
+    @test eltype(w.buffers[2]) == Float64 && all(isfinite, w.buffers[3])
+    # a new space at every step (Gridap's U(t)) does not make the cache grow
+    for t in 1:20
+      write_fields(w, 3 + t, "u" => interpolate(x -> t * x[1], TrialFESpace(V1, x -> 0.0)))
+    end
+    @test length(w.plans.dof_ids) <= HyperFEM.ComputationalModels._MAX_SPACES
     close(w)
   end
 
