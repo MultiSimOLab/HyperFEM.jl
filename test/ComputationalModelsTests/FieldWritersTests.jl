@@ -129,8 +129,9 @@ end
     f0 = interpolate_everywhere(x -> x[1], V0)
     fv = interpolate_everywhere(x -> VectorValue(x[1], x[2], x[3]), Vv)
     dir = mktempdir()
-    data(file) = h5open(h -> Dict(k => read(h["VTKHDF/" * k]) for k in ("Points", "Connectivity", "Types",
-                                    "CellData/rho", "PointData/u", "Steps/Values")), file)
+    keys_ = ("Points", "Connectivity", "Offsets", "Types", "CellData/rho", "PointData/u", "Steps/Values",
+             "Steps/CellDataOffsets/rho", "Steps/PointDataOffsets/u")
+    data(file) = h5open(h -> Dict(k => read(h["VTKHDF/" * k]) for k in keys_), file)
     for async in (false, true)
       w = FieldWriter(Ω, joinpath(dir, "h$async"); format=:vtkhdf, precision=Float32, async)
       for t in 0:3
@@ -146,7 +147,12 @@ end
     np, nc = npoints(w.mesh), ncells(w.mesh)
     u3 = reinterpret(reshape, Float64, collect(node_values!(plan_field(w, 5.0 * fv))))
     @test d["PointData/u"][:, 3np+1:4np] ≈ u3 && d["CellData/rho"][3nc+1:4nc] ≈ node_values!(plan_field(w, f0))
-    @test d["Connectivity"] == reduce(vcat, (collect(c.connectivity) .- 1 for c in w.mesh.cells))
+    # cells: hexahedra (VTK type 12) of 8 points, each with the centroid of its cell; one offset per step and field
+    X, conn = d["Points"], reshape(d["Connectivity"] .+ 1, 8, nc)
+    xc = [sum(c) / 8 for c in get_cell_coordinates(Ω)]
+    @test all(c -> vec(sum(X[:, conn[:, c]]; dims=2)) / 8 ≈ [Tuple(xc[c])...], 1:nc)
+    @test d["Offsets"] == 0:8:8nc && all(==(12), d["Types"])
+    @test d["Steps/CellDataOffsets/rho"] == [0, nc, 2nc, 3nc] && d["Steps/PointDataOffsets/u"] == [0, np, 2np, 3np]
     # the same fields at every step and increasing times
     h = FieldWriter(Ω, joinpath(dir, "e"); format=:vtkhdf)
     write_fields(h, 0, "rho" => f0, "u" => fv)
@@ -158,7 +164,13 @@ end
     @test_throws ArgumentError write_fields(r, 1, "rho" => f0, "u" => fv)   # not after the last time kept
     write_fields(r, 2, "rho" => f0, "u" => fv)
     close(r)
-    @test data(joinpath(dir, "hfalse.vtkhdf"))["Steps/Values"] == [0.0, 1.0, 2.0]
+    d = data(joinpath(dir, "hfalse.vtkhdf"))
+    @test d["Steps/Values"] == [0.0, 1.0, 2.0] && length(d["CellData/rho"]) == 3nc
+    @test d["Steps/PointDataOffsets/u"] == [0, np, 2np]
+    # resumed before the first step: the fields of the file are still required
+    r = FieldWriter(Ω, joinpath(dir, "hfalse"); format=:vtkhdf, precision=Float32, resume_upto=-1)
+    @test_throws ArgumentError write_fields(r, 0, "rho" => f0)
+    close(r)
     other = Triangulation(CartesianDiscreteModel((0, 1, 0, 1, 0, 1), (2, 2, 2)))
     @test_throws ArgumentError FieldWriter(other, joinpath(dir, "hfalse"); format=:vtkhdf, resume_upto=0)
     @test_throws ArgumentError FieldWriter(Ω, joinpath(dir, "x"); format=:xdmf)

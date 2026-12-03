@@ -20,7 +20,7 @@ function _make_sink(::Val{:vtkhdf}, base::String, compress::Bool, collection, me
   file = base * ".vtkhdf"
   if resume_upto !== nothing && isfile(file)        # keep the steps up to the checkpoint and append after them
     n, schema, last = _truncate(file, resume_upto, npoints(mesh), ncells(mesh))
-    return VTKHDFSink(file, compress, true, n == 0 ? nothing : schema, last, n)
+    return VTKHDFSink(file, compress, true, schema, last, n)       # the fields of the file, also with no step kept
   end
   isfile(file) && rm(file)
   VTKHDFSink(file, compress, false, nothing, -Inf, 0)
@@ -78,7 +78,7 @@ _grp(l) = l === :point ? "PointData" : "CellData"
 
 function _create(file, m::WriterMesh, job::_Job{R}, compress) where {R}
   np, nc = npoints(m), ncells(m)
-  conn = reduce(vcat, (collect(c.connectivity) .- 1 for c in m.cells))   # 0-based, VTK order
+  conn = [Int(c.connectivity[a]) - 1 for c in m.cells for a in 1:m.nv]   # 0-based, VTK order
   kw = compress ? (; deflate=4, shuffle=true) : (;)
   h5open(file, "w") do h
     g = create_group(h, "VTKHDF")
@@ -138,8 +138,7 @@ function _append(file, job::_Job)
       _append1!(s["PointOffsets"], [0])
       _append2!(s["CellOffsets"], reshape([0], 1, 1))
       _append2!(s["ConnectivityIdOffsets"], reshape([0], 1, 1))
-      HDF5.delete_attribute(s, "NSteps")
-      attributes(s)["NSteps"] = k + 1
+      write(attributes(s)["NSteps"], k + 1)
     catch
       for (d, dims) in touched
         try
@@ -179,8 +178,7 @@ function _truncate(file, upto, np, nc)
     for nm in ("CellOffsets", "ConnectivityIdOffsets")
       HDF5.set_extent_dims(s[nm], (1, n))
     end
-    HDF5.delete_attribute(s, "NSteps")
-    attributes(s)["NSteps"] = n
+    write(attributes(s)["NSteps"], n)
     n, sort!(schema), n == 0 ? -Inf : vals[n]
   end
 end

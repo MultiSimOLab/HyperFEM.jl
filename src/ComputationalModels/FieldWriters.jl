@@ -481,7 +481,8 @@ Base.show(io::IO, w::FieldWriter{R}) where {R} =
 """
     write_fields(w::FieldWriter, t, fields::Pair...; index=<step counter>)
 
-Writes `fields` (`"name" => field`, distinct names) at time `t` to `<base>_<index>.vtu` (4 digits at least).
+Writes `fields` (`"name" => field`, distinct names) at time `t`: to `<base>_<index>.vtu` (4 digits at least), or as a
+new step of `<base>.vtkhdf`, which needs the same fields at every step and increasing times (`index` is not used).
 """
 function write_fields(w::FieldWriter{R}, t::Real, fields::Pair...; index::Integer=w.step) where {R}
   w.closed && throw(ArgumentError("write_fields: the writer is closed"))
