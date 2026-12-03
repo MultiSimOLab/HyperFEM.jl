@@ -73,7 +73,7 @@ HyperFEM.ComputationalModels.nls_iterations(s::FailAt) = HyperFEM.ComputationalM
     p = drivers_test_problem()
     m = StaticNonlinearModel(p.res, p.jac, p.U, p.V, p.bc; nls=FailAt(nls(), fails))
     Λs = Float64[]
-    post = PostProcessor(m, post -> push!(Λs, post.Λ[post.iter]); is_vtk=false, filepath=mktempdir())
+    post = PostProcessor(post -> push!(Λs, get_time(post)), m)
     x, flag = @test_logs min_level = Logging.Error solve!(m; stepping, post)
     Λs, flag
   end

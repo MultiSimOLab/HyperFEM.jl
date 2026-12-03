@@ -111,7 +111,7 @@ end
   on_converged = (uh, unh) -> (conv[] += 1; seen_by_conv[] = calls[]; nothing)
   state_updater = (uh, unh) -> (calls[] += 1; prev[] = norm(get_free_dof_values(unh)); nothing)
   m = TransientModel(res, jac, U, V, bc; scheme=Newmark(), mass, nls=FailAtT(nls(), [3]), state_updater)
-  post = PostProcessor(m, _ -> (seen_by_post[] = calls[]); is_vtk=false, filepath=mktempdir())
+  post = PostProcessor(_ -> (seen_by_post[] = calls[]), m)
   st = TimeStep(TimeStepping(; Δt=t_end / 5, t_end))
   stepping = TimeStepping(; Δt=t_end / 5, t_end, maxbisec=3)
   initialize!(m, st)
@@ -170,7 +170,7 @@ end
   # exact output times
   ts = Float64[]
   m3 = TransientModel(res, jac, U, V, bc; scheme=Newmark(), mass, nls=nls())
-  post = PostProcessor(m3, post -> push!(ts, post.Λ[post.iter]); is_vtk=false, filepath=mktempdir())
+  post = PostProcessor(post -> push!(ts, get_time(post)), m3)
   solve!(m3; stepping=TimeStepping(; Δt=0.3, t_end=1.0, tstops=[0.5, 0.75]), post)
   @test 0.5 in ts && 0.75 in ts && ts[end] == 1.0
   # allocations of a stage (the forms built, the residual and the tangent assembled): the capture of the
@@ -389,7 +389,7 @@ end
   for rtol in (1e-2, 1e-3, 1e-4)
     ts = Float64[]
     m = heat_model(fsmooth)
-    post = PostProcessor(m, p -> push!(ts, p.Λ[end]); is_vtk=false, filepath=mktempdir())
+    post = PostProcessor(p -> push!(ts, get_time(p)), m)
     x, flag = solve!(m; stepping=AdaptiveStepping(; Δt=0.05, t_end, rtol, atol=1e-10), post)
     @test flag == 1
     push!(errs, norm(copy(x) - xref) / norm(xref)); push!(nsteps, length(ts))
@@ -402,7 +402,7 @@ end
   fpeak(t) = 20.0 * exp(-((t - 0.5) / 0.03)^2)
   ts = Float64[]
   m = heat_model(fpeak)
-  post = PostProcessor(m, p -> push!(ts, p.Λ[end]); is_vtk=false, filepath=mktempdir())
+  post = PostProcessor(p -> push!(ts, get_time(p)), m)
   x, flag = solve!(m; stepping=AdaptiveStepping(; Δt=0.05, t_end, rtol=1e-4, atol=1e-10), post)
   @test flag == 1
   Δts = diff(vcat(0.0, ts))

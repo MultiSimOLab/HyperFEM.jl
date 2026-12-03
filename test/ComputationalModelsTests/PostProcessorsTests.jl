@@ -10,6 +10,16 @@ u(x) = VectorValue(2x[1], -3x[2], x[1] + x[3])
 uh = interpolate(u, FESpace(model, ReferenceFE(lagrangian, VectorValue{3,Float64}, 1)))
 
 
+# the default post-processor runs in every inner solve of a StaggeredModel: it must not allocate
+_default_post_allocations(post) = (@allocated post(0.5)) + (@allocated reset!(post)) + (@allocated vtk_save(post))
+
+@testset "PostProcessor() allocates nothing" begin
+  post = PostProcessor()
+  _default_post_allocations(post)
+  @test _default_post_allocations(post) == 0
+end
+
+
 @testset "L2_projection" begin
   f(x) = x[1] + 2x[2] - x[3]
   V0 = FESpace(Ω, ReferenceFE(lagrangian, Float64, 0), conformity=:L2)

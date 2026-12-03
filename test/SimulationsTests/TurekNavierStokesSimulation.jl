@@ -100,9 +100,9 @@ function turek_navier_stokes_simulation(; backend=:lazy, nsteps=12, dt=0.5, verb
   cD_history = Float64[]
   function record(post)
     push!(cD_history, coefficients(get_state(compmodel)).cD)
-    verbose && println("step $(post.iter)  t = $(post.Λ[end])  C_D = $(cD_history[end])")
+    verbose && println("step $(get_step(post))  t = $(get_time(post))  C_D = $(cD_history[end])")
   end
-  post = PostProcessor(compmodel, record; is_vtk=false, filepath=mktempdir())
+  post = PostProcessor(record, compmodel)
   x, flag = solve!(compmodel; stepping=TimeStepping(; Δt=dt, t_end=nsteps * dt), post)
   flag == 1 || error("Turek: the time loop did not complete")
   xh = get_state(compmodel)

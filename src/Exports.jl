@@ -200,6 +200,9 @@ end
 @publish ComputationalModels  PostProcessor
 @publish ComputationalModels  vtk_save
 @publish ComputationalModels  get_pvd
+@publish ComputationalModels  get_step
+@publish ComputationalModels  get_time
+@publish ComputationalModels  get_history
 @publish ComputationalModels  StaggeredModel
 @publish ComputationalModels  StaggeredStepping
 @publish ComputationalModels  StaggeredLog
