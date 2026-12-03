@@ -1,5 +1,6 @@
 using Gridap
 using HyperFEM
+using HDF5
 using HyperFEM.ComputationalModels: plan_field, node_values!, _lazy_plan, _LazyNode, ncells, npoints
 using Test
 
@@ -117,6 +118,50 @@ end
       @test_throws InexactError next(b)
       close(b)
     end
+  end
+
+
+  @testset "VTKHDF" begin
+    model = CartesianDiscreteModel((0, 1, 0, 1, 0, 1), (4, 3, 2))
+    Ω = Triangulation(model)
+    V0 = FESpace(model, ReferenceFE(lagrangian, Float64, 0); conformity=:L2)
+    Vv = FESpace(model, ReferenceFE(lagrangian, VectorValue{3,Float64}, 1); conformity=:H1)
+    f0 = interpolate_everywhere(x -> x[1], V0)
+    fv = interpolate_everywhere(x -> VectorValue(x[1], x[2], x[3]), Vv)
+    dir = mktempdir()
+    data(file) = h5open(h -> Dict(k => read(h["VTKHDF/" * k]) for k in ("Points", "Connectivity", "Types",
+                                    "CellData/rho", "PointData/u", "Steps/Values")), file)
+    for async in (false, true)
+      w = FieldWriter(Ω, joinpath(dir, "h$async"); format=:vtkhdf, precision=Float32, async)
+      for t in 0:3
+        write_fields(w, t, "rho" => f0, "u" => (2.0 + t) * fv)
+      end
+      close(w)
+    end
+    d = data(joinpath(dir, "hfalse.vtkhdf"))
+    @test d == data(joinpath(dir, "htrue.vtkhdf"))                       # async writes the same data
+    @test d["Steps/Values"] == [0.0, 1.0, 2.0, 3.0] && eltype(d["CellData/rho"]) == Float32
+    # the last step holds the values of the dofs at the points of the mesh (and the mesh holds the cells)
+    w = FieldWriter(Ω, joinpath(dir, "ref"))
+    np, nc = npoints(w.mesh), ncells(w.mesh)
+    u3 = reinterpret(reshape, Float64, collect(node_values!(plan_field(w, 5.0 * fv))))
+    @test d["PointData/u"][:, 3np+1:4np] ≈ u3 && d["CellData/rho"][3nc+1:4nc] ≈ node_values!(plan_field(w, f0))
+    @test d["Connectivity"] == reduce(vcat, (collect(c.connectivity) .- 1 for c in w.mesh.cells))
+    # the same fields at every step and increasing times
+    h = FieldWriter(Ω, joinpath(dir, "e"); format=:vtkhdf)
+    write_fields(h, 0, "rho" => f0, "u" => fv)
+    @test_throws ArgumentError write_fields(h, 1, "rho" => f0)          # a field missing
+    @test_throws ArgumentError write_fields(h, 0, "rho" => f0, "u" => fv)   # repeated time
+    close(h)
+    # resume: the steps up to t = 1 kept, the next ones appended; a file of another mesh is refused
+    r = FieldWriter(Ω, joinpath(dir, "hfalse"); format=:vtkhdf, precision=Float32, resume_upto=1)
+    @test_throws ArgumentError write_fields(r, 1, "rho" => f0, "u" => fv)   # not after the last time kept
+    write_fields(r, 2, "rho" => f0, "u" => fv)
+    close(r)
+    @test data(joinpath(dir, "hfalse.vtkhdf"))["Steps/Values"] == [0.0, 1.0, 2.0]
+    other = Triangulation(CartesianDiscreteModel((0, 1, 0, 1, 0, 1), (2, 2, 2)))
+    @test_throws ArgumentError FieldWriter(other, joinpath(dir, "hfalse"); format=:vtkhdf, resume_upto=0)
+    @test_throws ArgumentError FieldWriter(Ω, joinpath(dir, "x"); format=:xdmf)
   end
 
 end

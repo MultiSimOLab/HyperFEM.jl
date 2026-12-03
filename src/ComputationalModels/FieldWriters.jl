@@ -1,6 +1,6 @@
 # Fast field writer: the mesh is built once (one point per vertex of the grid, not one per cell and vertex as
-# createvtk) and the values are read from the degrees of freedom. One VTU file per step, optionally added to a
-# collection (the `.pvd` of `get_pvd(post)`).
+# createvtk) and the values are read from the degrees of freedom. VTU: one file per step, optionally added to a
+# collection (the `.pvd` of `get_pvd(post)`). VTKHDF: one file with every step (ext/HyperFEMHDF5Ext.jl).
 
 using Gridap.ReferenceFEs: num_dims, is_n_cube, num_vertices, get_vertex_coordinates, get_polytope
 using Gridap.Geometry: get_background_model, get_glue, num_cell_dims, num_point_dims, get_grid, get_reffes,
@@ -379,16 +379,25 @@ mutable struct _Queue{R}           # asynchronous writes: a task writes the jobs
   err::Any                         # first error of a write, thrown by the next call
 end
 
-"""
-    FieldWriter(Ω, base; precision=Float64, compress=false, collection=nothing, async=false, maxpending=2)
+# where the values of a step go: a VTU file (here) or a VTKHDF file (ext/HyperFEMHDF5Ext.jl)
+_make_sink(::Val{:vtu}, base, compress, collection, mesh, resume_upto) =
+  resume_upto === nothing ? _VTUSink(base, compress, collection) :
+                            throw(ArgumentError("FieldWriter: resume_upto is for format = :vtkhdf"))
+_make_sink(::Val{:vtkhdf}, args...) = throw(ArgumentError("FieldWriter: format = :vtkhdf needs `using HDF5`"))
+_make_sink(::Val{F}, args...) where {F} = throw(ArgumentError("FieldWriter: format must be :vtu or :vtkhdf, not :$F"))
+_first_step(sink) = 0                               # steps already in the file (a resumed VTKHDF file)
+_check_step!(sink, t, names, locs, arrays) = nothing   # VTKHDF: the same fields at every step, increasing times
 
-Writes fields on `Ω` (one cell type, cells of the dimension of the space) to `<base>_<index>.vtu` with
-[`write_fields`](@ref). The mesh is built once, with one point per vertex, and the values of FE functions (and of
-pointwise operations on them) are read from their degrees of freedom; other fields are evaluated by Gridap at the
-vertices and averaged, with a warning. `collection`: each file is added as `collection[t] = file` (`get_pvd(post)`).
-`precision = Float32` halves the files; `compress` uses zlib. With `async`, another task writes the files: the
-call waits for the copy of the values only, and for the disk when `maxpending` steps are queued; the error of a write
-is thrown by the next call. `close(w)` when done (with `async` it waits for the queued writes); `wait(w)` waits only.
+"""
+    FieldWriter(Ω, base; format=:vtu, precision=Float64, compress=false, collection=nothing, async=false,
+                maxpending=2, resume_upto=nothing)
+
+Writes fields on `Ω` (one cell type, cells of the dimension of the space) with [`write_fields`](@ref): one file
+`<base>_<index>.vtu` per step (added to `collection` as `collection[t] = file`, e.g. `get_pvd(post)`), or every step in
+`<base>.vtkhdf` (`format = :vtkhdf`, needs `using HDF5`; `resume_upto = t` keeps the steps up to `t` and appends).
+FE functions and pointwise operations on them are read from their dofs; other fields are averaged at the vertices
+(with a warning). `precision = Float32` halves the files; `compress` uses zlib. With `async` a task writes the files
+(the error of a write is thrown by the next call; at most `maxpending` steps queued). `close(w)` when done.
 """
 mutable struct FieldWriter{R,T<:Triangulation,M<:WriterMesh,S,Q<:Union{Nothing,_Queue{R}}}
   Ω::T
@@ -401,17 +410,18 @@ mutable struct FieldWriter{R,T<:Triangulation,M<:WriterMesh,S,Q<:Union{Nothing,_
   closed::Bool
 end
 
-function FieldWriter(Ω::Triangulation, base::AbstractString; precision::Type=Float64, compress::Bool=false,
-                     collection=nothing, async::Bool=false, maxpending::Integer=2)
+function FieldWriter(Ω::Triangulation, base::AbstractString; format::Symbol=:vtu, precision::Type=Float64,
+                     compress::Bool=false, collection=nothing, async::Bool=false, maxpending::Integer=2,
+                     resume_upto=nothing)
   precision in (Float32, Float64) || throw(ArgumentError("FieldWriter: precision must be Float32 or Float64"))
   maxpending >= 1 || throw(ArgumentError("FieldWriter: maxpending must be at least 1"))
   base = abspath(base)
   mkpath(dirname(base))
   mesh = WriterMesh(Ω)
-  sink = _VTUSink(String(base), compress, collection)
+  sink = _make_sink(Val(format), String(base), compress, collection, mesh, resume_upto)
   queue = async ? _start_queue(precision, sink, mesh, maxpending) : nothing
-  FieldWriter{precision,typeof(Ω),typeof(mesh),typeof(sink),typeof(queue)}(Ω, mesh, sink, _Plans(),
-                                                                            Matrix{precision}[], queue, 0, false)
+  W = FieldWriter{precision,typeof(Ω),typeof(mesh),typeof(sink),typeof(queue)}
+  W(Ω, mesh, sink, _Plans(), Matrix{precision}[], queue, _first_step(sink), false)
 end
 
 function _start_queue(::Type{R}, sink, mesh, maxpending) where {R}
@@ -490,6 +500,7 @@ function write_fields(w::FieldWriter{R}, t::Real, fields::Pair...; index::Intege
     push!(locs, node.loc)
   end
   length(arrays) > length(fields) && resize!(arrays, length(fields))
+  _check_step!(w.sink, t, names, locs, arrays)
   w.step += 1
   _submit!(w, w.queue, _Job{R}(Int(index), Float64(t), names, locs, arrays))
   nothing
