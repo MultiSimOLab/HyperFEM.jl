@@ -476,7 +476,7 @@ _call(f, args...) = (f(args...); nothing)
 
 """
     solve!(m::StaggeredModel; stepping, kargsolve, presolver=nothing, evolτ, verbose=true,
-           on_substep=nothing, on_step=nothing, post) -> (x⁺, flagconv)
+           on_substep=nothing, on_step=nothing, post=PostProcessor()) -> (x⁺, flagconv)
 
 Staggered solve of the fields of `m` over the stage τ ∈ [0, 1], controlled by `stepping` (a
 [`StaggeredStepping`](@ref), or the `NamedTuple` `(nsteps = …, nsubsteps = …, maxbisec = …)` of the fixed
@@ -496,7 +496,8 @@ Hooks, all optional (`nothing`: no call):
 - `on_step(τ, Δτ, nsub)`, after every accepted step, with the stage reached, the increment of the next
   step and the passes of the step.
 
-`post` (a [`PostProcessor`](@ref) of `m`) is called after every accepted step, at its stage τ, before `on_step`.
+`post` (a [`PostProcessor`](@ref) of `m`) is called after every accepted step, at its stage τ, before `on_step`
+(in the fixed loop also after a step whose inner solve failed, reported by `flagconv`).
 The post-processors and hooks of the inner models run inside every pass, also in the passes of a step that is
 rejected afterwards; output per accepted step belongs in `post`. The `state_updater` (and `on_converged`) of an
 inner model sees the state of the previous pass as `xh⁻`, so it cannot update internal variables per accepted step.

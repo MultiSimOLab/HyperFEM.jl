@@ -111,7 +111,7 @@ A post-processor of the `StaggeredModel` itself is called after every accepted s
 the tuple of fields:
 
 ```julia
-post = PostProcessor(staggered_model; filepath=simdir, when=Every(5)) do post
+post = PostProcessor(staggered_model; filepath=simdir, when=(Every(5), At(1.0))) do post
   uh, φh = get_state(post)
   write_step(post, Ω, "u" => uh, "φ" => φh)
 end
