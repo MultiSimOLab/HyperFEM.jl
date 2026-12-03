@@ -223,13 +223,15 @@ projection_setup!(c, x) = numerical_setup!(c.ns, c.A)
 
 """
     StaticNonlinearModel(res, jac, U, V, dirichlet; nls, xh, xh⁻, neumann=nothing, backend=:lazy,
-                         injectivity=nothing, energy=nothing, tangent_switch=nothing, state_updater=nothing)
+                         injectivity=nothing, energy=nothing, tangent_switch=nothing, state_updater=nothing,
+                         physics=nothing, t_end=nothing)
 
 Incremental nonlinear model: `res(Λ)` and `jac(Λ)` are the forms at the stage Λ, `dirichlet` the
 `BoundaryConditions` of `U` and `neumann` the [`NeumannConditions`](@ref) added at the load of every step.
 `backend` (`:lazy`, `:compiled` or an [`AbstractBackend`](@ref)) evaluates and assembles the forms; `injectivity`,
-`energy` and `tangent_switch` are hooks of the Newton solver; `state_updater(xh, xh⁻)` updates the physics of the
-model after every converged step (e.g. `update_state!`). See [The static model](@ref).
+`energy` and `tangent_switch` are hooks of the Newton solver; `state_updater(xh, xh⁻)` updates the physics after
+every converged step. `physics` with `t_end` (the time the load takes, from t = 0) receives
+`update_time_step!(physics, t_end ΔΛ)` before every attempt, bisections included. See [The static model](@ref).
 """
 struct StaticNonlinearModel{A,B,C,D,E,F,G,H} <: ComputationalModel
     res::A
@@ -252,8 +254,11 @@ struct StaticNonlinearModel{A,B,C,D,E,F,G,H} <: ComputationalModel
         injectivity=nothing,
         energy=nothing,
         tangent_switch=nothing,
-        state_updater=nothing)
+        state_updater=nothing,
+        physics=nothing,
+        t_end=nothing)
 
+        t_end = _loading_time(physics, t_end)
         ∆U = TrialFESpace(U, dirbc, 0.0)
         Un = get_fe_space(xh⁻)
         state_updater === nothing || Un !== U || throw(ArgumentError("HyperFEM: `state_updater` needs `xh⁻` on a " *
@@ -265,7 +270,7 @@ struct StaticNonlinearModel{A,B,C,D,E,F,G,H} <: ComputationalModel
         x = get_free_dof_values(xh)
         x⁻ = get_free_dof_values(xh⁻)
         hooks = (injectivity=_injectivity_hook(injectivity), energy=energy, tangent_switch=tangent_switch,
-                 state_updater=state_updater, states=(xh, xh⁻))
+                 state_updater=state_updater, states=(xh, xh⁻), physics=physics, t_end=t_end)
         _res = with_neumann(res(1.0), neumann, 1.0)
         _jac = jac(1.0)
         bk = as_backend(backend)
@@ -287,6 +292,17 @@ _injectivity_hook(inj::Tuple{Measure,Int}) = inj
 _injectivity_hook(inj) = error("HyperFEM: `injectivity` must be a Measure or a tuple (Measure, field index); got $(typeof(inj))")
 
 # A hook of the converged steps, called with the FE functions `(xh, xh⁻)` of the model (the same objects)
+# the load of the static driver takes the time t_end (from t = 0): a step of stage ΔΛ lasts t_end ΔΛ
+_loading_time(::Nothing, ::Nothing) = nothing
+_loading_time(physics, ::Nothing) = throw(ArgumentError(
+  "HyperFEM: `physics` needs `t_end`, the time the load takes (Δt = t_end ΔΛ)"))
+_loading_time(::Nothing, t_end) = throw(ArgumentError("HyperFEM: `t_end` needs `physics`, the model of the time step"))
+_loading_time(physics, t_end::Real) =
+  t_end > 0 ? Float64(t_end) : throw(ArgumentError("HyperFEM: `t_end` must be positive (got $t_end)"))
+
+_time_step!(::Nothing, t_end, ΔΛ) = nothing
+_time_step!(physics, t_end::Float64, ΔΛ) = (update_time_step!(physics, t_end * ΔΛ); nothing)
+
 _converged_hook(::Nothing, states) = nothing
 _converged_hook(f, states) = (f(states...); nothing)
 

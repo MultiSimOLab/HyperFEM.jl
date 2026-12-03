@@ -439,6 +439,9 @@ struct StaggeredModel{A,B,C,D,E} <: ComputationalModel
         state⁺::Tuple{Vararg{FEFunction,N}},
         state⁻::Tuple{Vararg{FEFunction,N}}) where N
 
+        any(_has_physics, CompModels) && throw(ArgumentError("HyperFEM: a model of the StaggeredModel has " *
+            "`physics`: its inner load is not the physical time; update the time step with the `presolver` of " *
+            "`solve!` (Δt = T Δτ)"))
         any(_has_state_updater, CompModels) && @warn "HyperFEM: a model of the StaggeredModel has a `state_updater`. " *
             "It runs after every converged inner step, in every pass (also in steps rejected afterwards), " *
             "with `xh⁻` the state of the previous pass, not of the previous accepted step: it does not give a " *
@@ -458,6 +461,8 @@ end
 
 _has_state_updater(m::StaticNonlinearModel) = m.hooks.state_updater !== nothing
 _has_state_updater(::ComputationalModel) = false
+_has_physics(m::StaticNonlinearModel) = m.hooks.physics !== nothing
+_has_physics(::ComputationalModel) = false
 
 "Log of the last `solve!` of a staggered model (a [`StaggeredLog`](@ref))."
 get_log(m::StaggeredModel) = m.log

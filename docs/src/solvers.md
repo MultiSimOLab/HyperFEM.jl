@@ -40,6 +40,13 @@ keyword of the same name of `TransientModel`. It needs `xh⁻` on a trial space 
 would hold the Dirichlet values of the new step, not those of the previous one. Without it (the default), nothing
 is updated.
 
+A material whose response depends on the time step (visco-elasticity, visco-plasticity) takes `physics` and
+`t_end`, the time the load takes from Λ = 0 to Λ = 1 (from t = 0): the driver calls `update_time_step!(physics,
+t_end ΔΛ)` before every attempt, also after a bisection or a cut of the Dirichlet projection, so a bisected step
+lasts half the time. A time step set by hand before `solve!` would stay the same in a bisected step. Inner models
+of a `StaggeredModel` cannot take `physics` (their load is not the physical time): set the time step in the
+`presolver` of the staggered `solve!`.
+
 `solve!(m; on_converged)` takes a hook of the loop with the same arguments, called after `state_updater` in every
 converged step: for what is not the physics of the model (the update of a coupled 0D model, a log...). Without a
 `xh⁻` on a trial space of its own, the `xh⁻` it receives has the free values of the previous step but the Dirichlet

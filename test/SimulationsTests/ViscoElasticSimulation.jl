@@ -12,7 +12,7 @@ selects the time loop: `:transient` — `TransientModel` with the `QuasiStatic` 
 constitutive update through the `physics`/`state_updater` hooks and the state of the previous step through
 `ctx.u⁻`; `:static` — the load-step loop of `StaticNonlinearModel` with the load factor as time and the
 state update in its `state_updater` hook. `nls` replaces the Newton solver and `stepping`
-the time stepping of the transient driver (tests force failed attempts with them). Returns the axial
+the stepping of the driver (tests force failed attempts with them). Returns the axial
 stretch and the mean first Piola stress on the moving face per step.
 """
 # `wrap` builds the constitutive model from the viscous one (`identity`: the viscous model itself)
@@ -117,9 +117,10 @@ function visco_elastic_simulation(; wrap=identity, backend=:lazy, driver=:transi
     res_s(Λ) = (u,v)->residual(cons_model, k, u, v, dΩ, t_end * Λ, Fnh, state_vars...)
     jac_s(Λ) = (u,du,v)->jacobian(cons_model, k, u, du, v, dΩ, t_end * Λ, Fnh, state_vars...)
     comp_model = StaticNonlinearModel(res_s, jac_s, Uu, Vu, D_bc; nls=nls, xh=uh, xh⁻=unh, backend=backend,
-                                      state_updater)
+                                      state_updater, physics=cons_model, t_end)
     post_model = PostProcessor(post -> stress!(uh, unh), comp_model)
-    solve!(comp_model; stepping=(nsteps=Int(t_end/Δt), maxbisec=1), post=post_model, ProjectDirichlet=true)
+    stepping === nothing && (stepping = (nsteps=Int(t_end/Δt), maxbisec=1))
+    solve!(comp_model; stepping, post=post_model, ProjectDirichlet=true)
   end
   (λx, σΓ)
 end
