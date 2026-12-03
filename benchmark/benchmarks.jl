@@ -11,3 +11,5 @@ include("ConstitutiveModelsBenchmark/benchmarks.jl")
 include("BoundaryConditionsBenchmarks/benchmarks.jl")
 
 include("SimulationsBenchmarks/benchmarks.jl")
+
+include("WritersBenchmarks/benchmarks.jl")
