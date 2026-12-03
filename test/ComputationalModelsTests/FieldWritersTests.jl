@@ -87,4 +87,36 @@ end
     close(w)
   end
 
+  @testset "Asynchronous writes" begin
+    model = CartesianDiscreteModel((0, 1, 0, 1), (8, 8))
+    Ω = Triangulation(model)
+    V = FESpace(model, ReferenceFE(lagrangian, VectorValue{2,Float64}, 1); conformity=:H1)
+    newu() = interpolate_everywhere(x -> VectorValue(x[1], x[2]^2), V)
+    dir = mktempdir()
+    # steps queued back to back: each job keeps its own copy of the values while the next ones are prepared
+    u = newu()
+    a = FieldWriter(Ω, joinpath(dir, "a"); async=true, maxpending=2)
+    for k in 1:4
+      write_fields(a, k, "u" => u; index=k)
+      get_free_dof_values(u) .*= 2
+    end
+    close(a)
+    u, s = newu(), FieldWriter(Ω, joinpath(dir, "s"))
+    for k in 1:4
+      write_fields(s, k, "u" => u; index=k)
+      get_free_dof_values(u) .*= 2
+    end
+    @test all(k -> read(joinpath(dir, "s_000$k.vtu")) == read(joinpath(dir, "a_000$k.vtu")), 1:4)
+    # the error of a write in the task is thrown by the next call (here, a collection that rejects the time)
+    for next in (b -> write_fields(b, 2, "u" => u), close)
+      b = FieldWriter(Ω, joinpath(dir, "b"); async=true, collection=Dict{Int,String}())
+      write_fields(b, 0.5, "u" => u)
+      while b.queue.pending[] > 0                   # the write has failed in the task
+        sleep(0.001)
+      end
+      @test_throws InexactError next(b)
+      close(b)
+    end
+  end
+
 end

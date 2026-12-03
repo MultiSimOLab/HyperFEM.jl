@@ -348,7 +348,7 @@ end
 # ---------------------------------------------------------------------------------------------------------------
 # Writer
 
-struct _Job{R}                     # the values of one step, copied
+struct _Job{R}                     # the values of one step
   index::Int
   time::Float64
   names::Vector{String}
@@ -370,37 +370,102 @@ struct _VTUSink{C}                 # one file `<base>_<index>.vtu` per step, add
   collection::C
 end
 
+mutable struct _Queue{R}           # asynchronous writes: a task writes the jobs of the channel
+  chan::Channel{_Job{R}}
+  task::Task
+  pool::Channel{Vector{Matrix{R}}} # arrays of written jobs, reused
+  pending::Threads.Atomic{Int}
+  lock::ReentrantLock              # guards err
+  err::Any                         # first error of a write, thrown by the next call
+end
+
 """
-    FieldWriter(Ω, base; precision=Float64, compress=false, collection=nothing)
+    FieldWriter(Ω, base; precision=Float64, compress=false, collection=nothing, async=false, maxpending=2)
 
 Writes fields on `Ω` (one cell type, cells of the dimension of the space) to `<base>_<index>.vtu` with
 [`write_fields`](@ref). The mesh is built once, with one point per vertex, and the values of FE functions (and of
 pointwise operations on them) are read from their degrees of freedom; other fields are evaluated by Gridap at the
 vertices and averaged, with a warning. `collection`: each file is added as `collection[t] = file` (`get_pvd(post)`).
-`precision = Float32` halves the files; `compress` uses zlib. `close(w)` when done.
+`precision = Float32` halves the files; `compress` uses zlib. With `async`, another task writes the files: the
+call waits for the copy of the values only, and for the disk when `maxpending` steps are queued; the error of a write
+is thrown by the next call. `close(w)` when done (with `async` it waits for the queued writes); `wait(w)` waits only.
 """
-mutable struct FieldWriter{R,T<:Triangulation,M<:WriterMesh,S}
+mutable struct FieldWriter{R,T<:Triangulation,M<:WriterMesh,S,Q<:Union{Nothing,_Queue{R}}}
   Ω::T
   mesh::M
   sink::S
   plans::_Plans
-  buffers::Vector{Matrix{R}}       # values of the last step, reused
+  buffers::Vector{Matrix{R}}       # values of the last step, reused (without queue)
+  queue::Q
   step::Int
   closed::Bool
 end
 
 function FieldWriter(Ω::Triangulation, base::AbstractString; precision::Type=Float64, compress::Bool=false,
-                     collection=nothing)
+                     collection=nothing, async::Bool=false, maxpending::Integer=2)
   precision in (Float32, Float64) || throw(ArgumentError("FieldWriter: precision must be Float32 or Float64"))
+  maxpending >= 1 || throw(ArgumentError("FieldWriter: maxpending must be at least 1"))
   base = abspath(base)
   mkpath(dirname(base))
   mesh = WriterMesh(Ω)
   sink = _VTUSink(String(base), compress, collection)
-  FieldWriter{precision,typeof(Ω),typeof(mesh),typeof(sink)}(Ω, mesh, sink, _Plans(), Matrix{precision}[], 0, false)
+  queue = async ? _start_queue(precision, sink, mesh, maxpending) : nothing
+  FieldWriter{precision,typeof(Ω),typeof(mesh),typeof(sink),typeof(queue)}(Ω, mesh, sink, _Plans(),
+                                                                            Matrix{precision}[], queue, 0, false)
+end
+
+function _start_queue(::Type{R}, sink, mesh, maxpending) where {R}
+  chan = Channel{_Job{R}}(maxpending)
+  pool = Channel{Vector{Matrix{R}}}(Inf)
+  q = _Queue{R}(chan, Task(() -> nothing), pool, Threads.Atomic{Int}(0), ReentrantLock(), nothing)   # task: below
+  q.task = Threads.@spawn _writer_loop(q, sink, mesh)
+  q
+end
+
+function _writer_loop(q::_Queue, sink, mesh)
+  for job in q.chan
+    try
+      _get_err(q) === nothing && _write(sink, mesh, job)   # after an error, later steps are not written
+    catch e
+      _set_err!(q, e)
+    end
+    put!(q.pool, job.arrays)
+    Threads.atomic_sub!(q.pending, 1)
+  end
+end
+
+_get_err(q::_Queue) = lock(() -> q.err, q.lock)
+_set_err!(q::_Queue, e) = lock(() -> (q.err === nothing && (q.err = e)), q.lock)
+
+_throw_pending!(::Nothing) = nothing
+function _throw_pending!(q::_Queue)
+  e = lock(q.lock) do
+    e = q.err
+    q.err = nothing
+    e
+  end
+  e === nothing || throw(e)
+end
+
+# arrays for the values of a step: the writer's own without queue, a free set of the pool with it
+_step_arrays(w, ::Nothing) = w.buffers
+_step_arrays(w, q::_Queue{R}) where {R} = isready(q.pool) ? take!(q.pool) : Matrix{R}[]
+
+_submit!(w, ::Nothing, job) = _write(w.sink, w.mesh, job)
+function _submit!(w, q::_Queue, job)
+  Threads.atomic_add!(q.pending, 1)
+  try
+    put!(q.chan, job)
+  catch
+    Threads.atomic_sub!(q.pending, 1)            # interrupted while waiting for the queue
+    rethrow()
+  end
+  nothing
 end
 
 Base.show(io::IO, w::FieldWriter{R}) where {R} =
-  print(io, "FieldWriter(", R, ", ", npoints(w.mesh), " points, ", ncells(w.mesh), " cells, ", w.step, " steps",
+  print(io, "FieldWriter(", R, w.queue === nothing ? "" : ", async", ", ", npoints(w.mesh), " points, ",
+        ncells(w.mesh), " cells, ", w.step, " steps",
         w.closed ? ", closed" : "", ")")
 
 """
@@ -410,10 +475,11 @@ Writes `fields` (`"name" => field`, distinct names) at time `t` to `<base>_<inde
 """
 function write_fields(w::FieldWriter{R}, t::Real, fields::Pair...; index::Integer=w.step) where {R}
   w.closed && throw(ArgumentError("write_fields: the writer is closed"))
+  _throw_pending!(w.queue)
   names = String[String(f.first) for f in fields]
   allunique(names) || throw(ArgumentError("write_fields: repeated field names $(names)"))
   locs = Symbol[]
-  arrays = w.buffers
+  arrays = _step_arrays(w, w.queue)
   for (i, (name, f)) in enumerate(zip(names, (p.second for p in fields)))
     node = _node!(w, name, f)
     v = node_values!(node)
@@ -425,7 +491,7 @@ function write_fields(w::FieldWriter{R}, t::Real, fields::Pair...; index::Intege
   end
   length(arrays) > length(fields) && resize!(arrays, length(fields))
   w.step += 1
-  _write(w.sink, w.mesh, _Job{R}(Int(index), Float64(t), names, locs, arrays))
+  _submit!(w, w.queue, _Job{R}(Int(index), Float64(t), names, locs, arrays))
   nothing
 end
 
@@ -451,7 +517,24 @@ function _node!(w::FieldWriter, name, f)
 end
 
 function Base.close(w::FieldWriter)
+  w.closed && return w
+  q = w.queue
+  if q !== nothing
+    close(q.chan)
+    wait(q.task)                                   # if interrupted here, closed stays false: close again waits
+  end
   w.closed = true
+  _throw_pending!(q)
+  w
+end
+
+function Base.wait(w::FieldWriter)
+  q = w.queue
+  q === nothing && return w
+  while q.pending[] > 0
+    sleep(0.001)
+  end
+  _throw_pending!(q)
   w
 end
 
