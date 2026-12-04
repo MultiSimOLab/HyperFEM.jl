@@ -1,0 +1,33 @@
+name: Aqua
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ startsWith(github.ref, 'refs/pull/') }}
+
+permissions: # needed to allow julia-actions/cache to delete old caches that it has created
+  actions: write
+  contents: read
+
+jobs:
+  aqua:
+    name: Aqua
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: '1'
+      - uses: julia-actions/cache@v3
+      - name: Install dependencies
+        run: julia --color=yes --project=test/aqua -e 'using Pkg; Pkg.instantiate()'
+      - name: Run Aqua
+        run: julia --color=yes --project=test/aqua test/aqua/runtests.jl
