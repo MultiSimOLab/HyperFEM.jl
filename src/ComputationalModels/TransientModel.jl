@@ -192,7 +192,7 @@ end
                    mass_lumping=false, tangent_update=:iteration, physics=nothing, state_updater=nothing,
                    history=nothing, xh, vh=nothing, initial_acceleration=:zero, nls, backend=:lazy,
                    neumann=nothing, injectivity=nothing, energy=nothing, tangent_switch=nothing,
-                   kinetic=nothing, stage_energy=nothing)
+                   kinetic=nothing, stage_energy=nothing, track_energies=false)
 
 Transient driver on the loop of [`step!`](@ref) with the time `scheme` (`QuasiStatic`, `BDF`, `Theta`,
 `GeneralizedAlpha` and its members, `CentralDifference`, `SDIRK`), solved with `TimeStepping` or
@@ -221,8 +221,9 @@ is a user object available as `ctx.history` and committed with `commit!(history,
 `x`), `vh` the initial velocity (second order), `initial_acceleration` `:zero` or `:solve` (`M a₀ = −r(0, u₀)`,
 structured level, pure mechanics). `injectivity`, `energy` and `tangent_switch` are the hooks of
 `StaticNonlinearModel`: `energy(t) = u -> ∫(Ψ…)dΩ` is the stored energy of the model, reported per step
-when the solver is verbose (`EnergyLog`, with the kinetic energy of the `mass` form — or of the
-`kinetic(vh)` functional on the velocity — and the work of the `neumann` loads) and, on the structured
+(`EnergyLog`, with the kinetic energy of the `mass` form — or of the
+`kinetic(vh)` functional on the velocity — and the work of the `neumann` loads; with `verbose ≥ 2` or
+`track_energies = true`, which cost one evaluation of each energy per step) and, on the structured
 level, turned into the incremental functional of the stage whose gradient is the stage residual
 (`stage_energy`) for the Armijo line search and the hybrid tangent; on the general level that
 functional is the user's `stage_energy(ctx) = y -> …` on the stage FE function.
@@ -255,9 +256,9 @@ struct TransientModel{R,J,S<:TimeScheme,SP,D,N,AP,H<:StageHistory,C,HK,MF,PH,IN,
         tangent_update::Symbol=:iteration,
         physics=nothing, state_updater=nothing, internal=nothing, history=nothing,
         xh::FEFunction=FEFunction(U, zero_free_values(U)), vh=nothing, initial_acceleration::Symbol=:zero,
-        nls::NonlinearSolver=NewtonRaphson(LUSolver(); maxiter=10, rtol=1.e-8, verbose=0),
+        nls::NonlinearSolver=NewtonRaphson(LUSolver(); maxiter=10, rtol=1.e-8, verbose=1),
         backend=:lazy, assem_U=nothing, neumann=nothing, injectivity=nothing, energy=nothing, tangent_switch=nothing,
-        kinetic=nothing, stage_energy=nothing)
+        kinetic=nothing, stage_energy=nothing, track_energies::Bool=false)
 
         if internal !== nothing
             Base.depwarn("`TransientModel(…; internal)` is deprecated: use `state_updater` for the physics of the " *
@@ -315,7 +316,8 @@ struct TransientModel{R,J,S<:TimeScheme,SP,D,N,AP,H<:StageHistory,C,HK,MF,PH,IN,
         kinetic !== nothing && derivative_order(scheme) != 2 && error("HyperFEM: the `kinetic` functional takes the velocity of the history, which the first-order schemes do not carry")
         structured && stage_energy !== nothing && error("HyperFEM: the stage energy is derived from `energy` on the structured level; `stage_energy` is for the general level")
         !structured && energy !== nothing && stage_energy === nothing && @warn "HyperFEM: on the general level the stored energy is reported only; the energy of the line searches needs `stage_energy(ctx)`"
-        hooks = (injectivity=_injectivity_hook(injectivity), energy=energy, stage_energy=stage_energy, kinetic=kinetic, tangent_switch=tangent_switch)
+        hooks = (injectivity=_injectivity_hook(injectivity), energy=energy, stage_energy=stage_energy, kinetic=kinetic,
+                 tangent_switch=tangent_switch, track_energies=track_energies)
         mop = _model_operator(hooks, spaces, stepop, structured)
         nls_cache = instantiate_caches(y, nls, mop)
         if structured
@@ -336,7 +338,7 @@ end
 """
     EnergyLog
 
-Energies of the run (tracked when the solver is verbose; `get_energies`): the kinetic energy `K`
+Energies of the run (tracked with `verbose ≥ 2` or `track_energies = true`; `get_energies`): the kinetic energy `K`
 (`½ ∫ρ v⋅v`, from the `mass` form on the velocity of the history — second-order schemes — or from the
 `kinetic` hook), the stored energy `Π` (the model's `energy(t)` at the state), the work `W` of the
 `neumann` loads (trapezoidal rule in time; loads written inside `res` and the work of the Dirichlet
@@ -475,7 +477,7 @@ function _work_increment!(e::EnergyLog, m::TransientModel, tn::Float64, t::Float
     nothing
 end
 function _start_energies!(e::EnergyLog, m::TransientModel, t0::Float64, verbose::Int)
-    e.tracked = verbose >= 1
+    e.tracked = verbose >= 2 || m.hooks.track_energies
     e.K = NaN; e.Π = NaN; e.W = 0.0
     e.tracked || return
     _energies!(e, m, t0)

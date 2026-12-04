@@ -17,6 +17,10 @@ using Test
   end
 
   @time begin
+    include("CartesianTagsTests.jl")
+  end
+
+  @time begin
     include("TransferTests.jl")
   end
 
