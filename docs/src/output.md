@@ -39,7 +39,8 @@ end
 ```
 
 A new schedule is a subtype of `HyperFEM.ComputationalModels.WriteSchedule` with a method of
-`HyperFEM.ComputationalModels.due(s, post)`.
+`HyperFEM.ComputationalModels.due(s, post)`. A driver of another package can keep its own `.pvd` with
+`HyperFEM.ComputationalModels.PVDCollection(path)` (`c[t] = file`, or `collection = c` of a `FieldWriter`).
 
 ## What is written, and how fast
 
