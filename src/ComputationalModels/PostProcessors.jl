@@ -11,7 +11,8 @@ vtk_save(::AbstractPostProcessor) = @abstractmethod
 ParaView collection (`.pvd`), what `get_pvd(post)` returns, written again (under a temporary name, then renamed) after
 every entry: it can be opened while the simulation runs and stays valid if the run stops. `c[t] = createvtk(…)` saves
 the file and adds it at time `t`; `c[t] = "file"` adds a file written by other means. Several entries at the same time
-are parts of that time.
+are parts of that time. Public: another driver (HyperShape's `OptPostProcessor`) can keep its own collection and pass
+it to a [`FieldWriter`](@ref) as `collection`.
 """
 mutable struct PVDCollection
   path::String

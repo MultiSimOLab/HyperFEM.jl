@@ -149,7 +149,7 @@ export write_step
 export is_write_step
 export Every
 export At
-public WriteSchedule, due
+public WriteSchedule, due, PVDCollection
 export interpolate_L2_field
 export L2_projection
 export component_LInf

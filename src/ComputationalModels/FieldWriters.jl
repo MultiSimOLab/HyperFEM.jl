@@ -158,9 +158,22 @@ function _constant(f)
 end
 
 function _basis_valtype(::Gridap.ReferenceFEs.LagrangianDofBasis{P,V}) where {P,V}
-  V <: MultiValue && return Gridap.TensorValues.change_eltype(V, Float64)
+  V <: MultiValue && return _concrete(Gridap.TensorValues.change_eltype(V, Float64))
   V <: Real || throw(NotFast("values of type $V"))
   Float64
+end
+
+# a tensor type declared without its number of components (`SymTensorValue{2,Float64}`): Gridap keeps it so in
+# the dof basis of order 0
+function _concrete(T)
+  isconcretetype(T) && return T
+  C = try
+    typeof(zero(T))
+  catch
+    throw(NotFast("values of type $T"))
+  end
+  isconcretetype(C) || throw(NotFast("values of type $T"))
+  C
 end
 _dof_component(x::MultiValue, k) = x.data[k]
 _dof_component(x, k) = x
