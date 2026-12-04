@@ -40,13 +40,15 @@ end
 
 add_tensor_benchmark!(group["cross"], "1×1", ×, v, u)
 
-for (name, X) in (("1", v), ("2", A), ("3", W), ("4", H))
+for (name, X) in (("2", A), ("4", H))
   add_tensor_benchmark!(group["arithmetic"], "$name+$name", +, X, X)
-  add_tensor_benchmark!(group["arithmetic"], "$name-$name", -, X, X)
-  add_tensor_benchmark!(group["arithmetic"], "-$name", -, X)
   add_tensor_benchmark!(group["arithmetic"], "α*$name", *, 2.0, X)
-  add_tensor_benchmark!(group["arithmetic"], "$name/α", /, X, 2.0)
   add_tensor_benchmark!(group["arithmetic"], "$name'", transpose, X)
+end
+
+for (label, f, args) in (("⊗ᵢₖʲ", ⊗ᵢₖʲ, (A, v)), ("⊗ᵢₖʲˡ", ⊗ᵢₖʲˡ, (A, B)), ("⊗ᵢₗʲᵏ", ⊗ᵢₗʲᵏ, (A, B)),
+                         ("⊗ᵢₘʲᵐᵏˡ", ⊗ᵢₘʲᵐᵏˡ, (A, H)), ("IIsym", IIsym, (A,)), ("push_forward_C_to_F", push_forward_C_to_F, (A, H)))
+  add_tensor_benchmark!(group["index notation"], label, f, args...)
 end
 
 # Projection of tangents onto {eigenvalues >= δ}: fast path (positive definite) and eigen-decomposition path (indefinite)
