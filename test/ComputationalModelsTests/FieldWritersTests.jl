@@ -2,6 +2,7 @@ using Gridap
 using HyperFEM
 using HDF5
 using HyperFEM.ComputationalModels: plan_field, node_values!, _lazy_plan, _LazyNode, ncells, npoints
+using Gridap.TensorValues: SymTensorValue
 using Test
 
 # values from the dofs against Gridap's evaluation at the vertices (averaged at the points: exact for continuous fields)
@@ -48,6 +49,12 @@ end
     x = collect(node_values!(plan_field(w, fm[2])))
     @test all(i -> all(d -> x[i][d] ≈ w.mesh.points[d, i], 1:D), eachindex(x))
     isempty(h) || @test untangled(w, h)
+    # P0 tensors declared without their number of components (an incomplete type in Gridap's dof basis)
+    Vt = FESpace(model, ReferenceFE(lagrangian, TensorValue{D,D,Float64}, 0); conformity=:L2)
+    Vs = FESpace(model, ReferenceFE(lagrangian, SymTensorValue{D,Float64}, 0); conformity=:L2)
+    ft = interpolate_everywhere(x -> TensorValue{D,D}(ntuple(i -> i * x[1], D * D)), Vt)
+    fs = interpolate_everywhere(x -> SymTensorValue{D}(ntuple(i -> i * x[2], D * (D + 1) ÷ 2)), Vs)
+    @test fast_vs_gridap(w, ft) && fast_vs_gridap(w, fs)
   end
 
   @testset "Partial triangulation, a new field under the same name, slow path" begin
