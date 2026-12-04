@@ -13,10 +13,13 @@ readme_content = replace(readme_content, r"https://multisimolab\.github\.io/Hype
 readme_content = replace(readme_content, r"(<p align=\"center\"><img.*?</p>)" => s"```@raw html\n\1\n```")
 write(index_path, readme_content)
 
-# Tutorials page: the intro in tutorials_intro.md plus a list generated from the tutorials repository, one entry
-# per script src/E<NN>_<Name>.jl. The link text and the summary come from the script's Literate header:
+# Tutorials page: the intro in tutorials_intro.md plus two lists generated from the tutorials repository: the short
+# tutorials, tutorials/<name>.jl, in the order of `SHORT_TUTORIALS` (src/HyperFEMTutorials.jl of that repository),
+# and the validation examples, validation/E<NN>_<Name>.jl (src/ in older versions of the repository). The link
+# text and the summary come from the script's Literate header:
 #   # # Title
-#   # One-line summary
+#   #
+#   # Summary (the first paragraph)
 # Without a header, the file name is the link text and the summary is an empty string. Each title links to the
 # page rendered by the tutorials' own documentation, and "source" to the script at the commit that was listed.
 const TUTORIALS_REPO = "https://github.com/MultiSimOLab/HyperFEMTutorials"
@@ -31,20 +34,44 @@ function tutorial_header(path)
   summary = String[]
   for line in lines[start+1:end]
     s = match(r"^#\s?(.*?)\s*$", line)
+    isempty(summary) && s !== nothing && isempty(s[1]) && continue   # blank comment lines before the summary
     (s === nothing || isempty(s[1]) || startswith(s[1], "#")) && break
     push!(summary, s[1])
   end
   return (String(m[1]), join(summary, " "))
 end
 
+function list_entry(io, repo_dir, sha, folder, file)
+  title, summary = tutorial_header(joinpath(repo_dir, folder, file))
+  name = splitext(file)[1]
+  print(io, "* [", isempty(title) ? file : title, "](", TUTORIALS_SITE, "/tutorials/", name, "/)")
+  print(io, " ([source](", TUTORIALS_REPO, "/blob/", sha, "/", folder, "/", file, "))")
+  println(io, isempty(summary) ? "" : ": " * summary)
+end
+
+# the files of the short tutorials in the order of SHORT_TUTORIALS (none in older versions of the repository)
+function short_tutorials(repo_dir)
+  isdir(joinpath(repo_dir, "tutorials")) || return String[]
+  m = Module()
+  Base.include(m, joinpath(repo_dir, "src", "HyperFEMTutorials.jl"))
+  files = Base.invokelatest(m) do m                 # bindings defined by the include: read in the newest world
+    mod = getfield(m, :HyperFEMTutorials)
+    isdefined(mod, :SHORT_TUTORIALS) ? [t.file for t in mod.SHORT_TUTORIALS] : nothing
+  end
+  files === nothing ? sort(filter(endswith(".jl"), readdir(joinpath(repo_dir, "tutorials")))) : files
+end
+
 function tutorials_list(repo_dir, sha)
   io = IOBuffer()
-  for file in sort(filter(f -> occursin(r"^E\d+_.*\.jl$", f), readdir(joinpath(repo_dir, "src"))))
-    title, summary = tutorial_header(joinpath(repo_dir, "src", file))
-    name = splitext(file)[1]
-    print(io, "* [", isempty(title) ? file : title, "](", TUTORIALS_SITE, "/tutorials/", name, "/)")
-    print(io, " ([source](", TUTORIALS_REPO, "/blob/", sha, "/src/", file, "))")
-    println(io, isempty(summary) ? "" : ": " * summary)
+  short = short_tutorials(repo_dir)
+  if !isempty(short)
+    println(io, "### Tutorials\n\nShort scripts to learn HyperFEM, in order: the problem, the theory it needs and a simple implementation.\n")
+    foreach(f -> list_entry(io, repo_dir, sha, "tutorials", f), short)
+    println(io, "\n### Validation examples\n\nLarger problems solved in full, with quantitative checks of their results.\n")
+  end
+  folder = isdir(joinpath(repo_dir, "validation")) ? "validation" : "src"
+  for file in sort(filter(f -> occursin(r"^E\d+_.*\.jl$", f), readdir(joinpath(repo_dir, folder))))
+    list_entry(io, repo_dir, sha, folder, file)
   end
   return String(take!(io))
 end
