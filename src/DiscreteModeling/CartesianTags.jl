@@ -1,13 +1,24 @@
 
-"""Shortcuts for the tags of cartesian discrete models.
+"""Shortcuts for the tags of cartesian discrete models, in 3D (a box) and in 2D (a rectangle).
 
-# Example
+The name says where the entity lies: `X`, `Y` or `Z` for a direction along which it extends, `0` or `1` for the
+lower or upper end of a direction in which it is fixed. With `⁺`, the tag also includes the entities on the
+boundary of that one (the edges and corners of a face, the corners of an edge).
+
+# Example (3D)
     geometry = CartesianDiscreteModel(domain, partition)
     labels = get_face_labeling(geometry)
     add_tag_from_tags!(labels, "top",    CartesianTags.faceXY1)  # Edges and vertices are excluded
     add_tag_from_tags!(labels, "bottom", CartesianTags.faceXY0⁺) # Edges and vertices are included
     add_tag_from_tags!(labels, "x_sym", [CartesianTags.face0YZ; CartesianTags.edge0Y0; CartesianTags.edge0Y1])
     add_tag_from_tags!(labels, "center_axis", CartesianTags.edge00Z⁺)
+
+# Example (2D)
+    geometry = CartesianDiscreteModel((0, L, 0, H), (nx, ny))
+    labels = get_face_labeling(geometry)
+    add_tag_from_tags!(labels, "left",   CartesianTags.edge0Y⁺)  # side x = 0 with its two corners
+    add_tag_from_tags!(labels, "bottom", CartesianTags.edgeX0)   # side y = 0 without its corners
+    add_tag_from_tags!(labels, "origin", CartesianTags.corner00)
 """
 module CartesianTags
 
@@ -25,6 +36,10 @@ export edge0Y0⁺, edge1Y0⁺, edge0Y1⁺, edge1Y1⁺
 export edge00Z⁺, edge10Z⁺, edge01Z⁺, edge11Z⁺
 
 export face0YZ⁺, face1YZ⁺, faceX0Z⁺, faceX1Z⁺, faceXY0⁺, faceXY1⁺
+
+export edge0Y, edge1Y, edgeX0, edgeX1
+export corner00, corner10, corner01, corner11
+export edge0Y⁺, edge1Y⁺, edgeX0⁺, edgeX1⁺
 
 # --- Face tags ---
 
@@ -167,5 +182,43 @@ const faceXY0⁺ = [faceXY0; edgeX00⁺; edgeX10⁺; edge0Y0⁺; edge1Y0⁺]
 
 "Tags indicating points, edges and faces at plane Z1."
 const faceXY1⁺ = [faceXY1; edgeX01⁺; edgeX11⁺; edge0Y1⁺; edge1Y1⁺]
+
+# --- 2D: the sides and corners of a rectangle ---
+
+"Tag indicating the corner X0, Y0 of a 2D model."
+const corner00 = [1]
+
+"Tag indicating the corner X1, Y0 of a 2D model."
+const corner10 = [2]
+
+"Tag indicating the corner X0, Y1 of a 2D model."
+const corner01 = [3]
+
+"Tag indicating the corner X1, Y1 of a 2D model."
+const corner11 = [4]
+
+"Tag indicating the side Y0 (along X) of a 2D model."
+const edgeX0 = [5]
+
+"Tag indicating the side Y1 (along X) of a 2D model."
+const edgeX1 = [6]
+
+"Tag indicating the side X0 (along Y) of a 2D model."
+const edge0Y = [7]
+
+"Tag indicating the side X1 (along Y) of a 2D model."
+const edge1Y = [8]
+
+"Tags indicating the side Y0 of a 2D model and its corners."
+const edgeX0⁺ = [edgeX0; corner00; corner10]
+
+"Tags indicating the side Y1 of a 2D model and its corners."
+const edgeX1⁺ = [edgeX1; corner01; corner11]
+
+"Tags indicating the side X0 of a 2D model and its corners."
+const edge0Y⁺ = [edge0Y; corner00; corner01]
+
+"Tags indicating the side X1 of a 2D model and its corners."
+const edge1Y⁺ = [edge1Y; corner10; corner11]
 
 end
