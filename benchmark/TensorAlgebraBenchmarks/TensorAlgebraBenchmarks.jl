@@ -20,10 +20,10 @@ SUITE["Tensor algebra"]["regularize_hessian 9x9 indefinite"] = @benchmarkable re
 # eigen-decomposition path (indefinite), 2D and 3D. Allocation-free in both.
 B2 = FourthOrderTensorValue(1.:16...)
 B3 = FourthOrderTensorValue(1.:81...)
-C2_def = B2 ⋅² B2' / 100 + 𝕀2D
-C2_ind = B2 + B2'
-C3_def = B3 ⋅² B3' / 10000 + 𝕀3D
-C3_ind = B3 + B3'
+C2_def = B2 ⋅² B2'ᵏˡⁱʲ / 100 + 𝕀2D
+C2_ind = B2 + B2'ᵏˡⁱʲ
+C3_def = B3 ⋅² B3'ᵏˡⁱʲ / 10000 + 𝕀3D
+C3_ind = B3 + B3'ᵏˡⁱʲ
 SUITE["Tensor algebra"]["Regularize hessian"]["2D"]["definite"] = @benchmarkable regularize_hessian($(Ref(C2_def))[], 1e-6)
 SUITE["Tensor algebra"]["Regularize hessian"]["2D"]["indefinite"] = @benchmarkable regularize_hessian($(Ref(C2_ind))[], 1e-6)
 SUITE["Tensor algebra"]["Regularize hessian"]["3D"]["definite"] = @benchmarkable regularize_hessian($(Ref(C3_def))[], 1e-6)

@@ -6,8 +6,6 @@ using Gridap.TensorValues: MultiValue, ThirdOrderTensorValue, HighOrderTensorVal
 using StaticArrays
 using LinearAlgebra
 import Base: *
-import Base: +
-import Base: -
 
 """
     FourthOrderTensorValue{D,T,L}
@@ -20,7 +18,7 @@ Fourth-order tensor in dimension `D`, with full indices `H[i,j,k,l]` (Gridap's `
 
 The components are stored in column-major order, as in its D²×D² matrix (rows `(i,j)`, columns `(k,l)`):
 
-    M = flat_tensor(H)                     # D²×D² matrix, e.g. for `inv` or a linear system
+    M = flat_tensor(H)                     # D²×D² matrix, e.g. for a linear system
     H = FourthOrderTensorValue(Tuple(M))   # from a D²×D² TensorValue, SMatrix or Matrix
 
 Pass the components as a tuple: splatting 81 components is not type-stable.
@@ -33,8 +31,6 @@ FourthOrderTensorValue{D}(data::Tuple) where {D} = HighOrderTensorValue{Tuple{D,
 FourthOrderTensorValue{D}(data::Number...) where {D} = FourthOrderTensorValue{D}(data)
 
 export (*)
-export (+)
-export (-)
 export (⋅²)  # Gridap's double contraction
 export ThirdOrderTensorValue
 export FourthOrderTensorValue

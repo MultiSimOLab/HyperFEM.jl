@@ -1,16 +1,15 @@
 # Tensor operations.
 #
-# The tensors are stored with full indices (Gridap ≥ 0.20). Gridap provides the products
-# (`⊗`, `⋅`, `⋅²`, `⊙` between tensors of the same order) for all the orders. HyperFEM adds:
+# The tensors are stored with full indices (Gridap ≥ 0.20). Gridap provides the arithmetic, the products
+# (`⊗`, `⋅`, `⋅²`, `⊙`), the cross product `×` of 3D tensors and `inv` of fourth-order tensors. HyperFEM adds:
 #   - the products in index notation that the operators above cannot write;
-#   - `+`, `-` and the scaling of high-order tensors, and `A ⊗ B`, which are slower in Gridap;
-#   - the transpose of third- and fourth-order tensors, and the cross products.
+#   - the transpose of third- and fourth-order tensors, and the fourth-order tensor of the cross product.
 #
 # Public operators:
 #   a ⊗ b    outer product
 #   a ⋅ b    single contraction: last index of `a` with the first index of `b`
 #   a ⋅² b   double contraction: last two indices of `a` with the first two indices of `b`
-#   a ⊙ b    full contraction: tensors of the same order (Gridap)
+#   a ⊙ b    full contraction: tensors of the same order
 #   a × b    cross product (3D)
 #   a * b    same as `a ⋅ b` for second-order tensors (to be removed)
 
@@ -25,50 +24,6 @@ end
 
 function (*)(Ten1::TensorValue, Ten2::TensorValue)
   return (⋅)(Ten1, Ten2)
-end
-
-@inline @generated function (+)(A::HighOrderTensorValue{S,TA,N,L}, B::HighOrderTensorValue{S,TB,N,L}) where {S,TA,TB,N,L}
-  components = [:(A.data[$i] + B.data[$i]) for i in 1:L]
-  :(HighOrderTensorValue{S,$(promote_type(TA, TB)),N,L}(($(components...),)))
-end
-
-@inline @generated function (-)(A::HighOrderTensorValue{S,TA,N,L}, B::HighOrderTensorValue{S,TB,N,L}) where {S,TA,TB,N,L}
-  components = [:(A.data[$i] - B.data[$i]) for i in 1:L]
-  :(HighOrderTensorValue{S,$(promote_type(TA, TB)),N,L}(($(components...),)))
-end
-
-@inline @generated function (-)(A::HighOrderTensorValue{S,T,N,L}) where {S,T,N,L}
-  components = [:(-A.data[$i]) for i in 1:L]
-  :(HighOrderTensorValue{S,T,N,L}(($(components...),)))
-end
-
-@inline (+)(A::HighOrderTensorValue) = A
-
-# Scaling and outer product of second-order tensors: Gridap's are 2× slower for 81 components.
-
-@inline @generated function (*)(α::Real, A::HighOrderTensorValue{S,T,N,L}) where {S,T,N,L}
-  components = [:(α * A.data[$i]) for i in 1:L]
-  :(HighOrderTensorValue{S,$(promote_type(α, T)),N,L}(($(components...),)))
-end
-
-@inline (*)(A::HighOrderTensorValue, α::Real) = α * A
-
-# Multiplication by the reciprocal: one division instead of 81, but not bitwise identical to dividing
-# each component (the reciprocal is rounded).
-@inline Base.:(/)(A::HighOrderTensorValue, α::Real) = inv(α) * A
-
-@inline Gridap.TensorValues.outer(A::TensorValue{D,D}, B::TensorValue{D,D}) where {D} =
-  einstein_sum(Val((:i, :j)), Val((:k, :l)), A, B)
-
-# Double contraction of fourth-order tensors: Gridap's is 1.6× slower and its first call takes 4 s in 3D (0.4 s here).
-@inline Gridap.TensorValues.double_contraction(H::FourthOrderTensorValue{D}, G::FourthOrderTensorValue{D}) where {D} =
-  einstein_sum(Val((:i, :j, :m, :n)), Val((:m, :n, :k, :l)), H, G)
-
-# Inner product (full contraction) of third- and fourth-order tensors: Gridap's generic fallback
-# (`contracted_product`) allocates.
-@inline @generated function Gridap.TensorValues.inner(A::HighOrderTensorValue{S,TA,N,L}, B::HighOrderTensorValue{S,TB,N,L}) where {S,TA,TB,N,L}
-  terms = [:(A.data[$i] * B.data[$i]) for i in 1:L]
-  reduce((x, y) -> :($x + $y), terms)
 end
 
 
@@ -132,16 +87,6 @@ applying it three times gives the identity.
 """
 var"'ʲᵏⁱ"(W::ThirdOrderTensorValue{D,D,D}) where {D} = permutedims(W, Val((3, 1, 2)))
 
-# Deprecated: type piracy of Base on a Gridap type.
-function Base.transpose(W::ThirdOrderTensorValue{D,D,D}) where {D}
-  Base.depwarn("`transpose(W::ThirdOrderTensorValue)` is deprecated, use `W'ᵏⁱʲ` instead.", :transpose)
-  W'ᵏⁱʲ
-end
-function Base.adjoint(W::ThirdOrderTensorValue{D,D,D,<:Real}) where {D}
-  Base.depwarn("`W'` for a `ThirdOrderTensorValue` is deprecated, use `W'ᵏⁱʲ` instead.", :adjoint)
-  W'ᵏⁱʲ
-end
-
 """
     H'ᵏˡⁱʲ
 
@@ -151,40 +96,13 @@ the transpose of the corresponding D²×D² matrix.
 """
 var"'ᵏˡⁱʲ"(H::FourthOrderTensorValue{D}) where {D} = permutedims(H, Val((3, 4, 1, 2)))
 
-# Deprecated: type piracy of Base on a Gridap type.
-function Base.transpose(H::FourthOrderTensorValue{D}) where {D}
-  Base.depwarn("`transpose(H::FourthOrderTensorValue)` is deprecated, use `H'ᵏˡⁱʲ` instead.", :transpose)
-  H'ᵏˡⁱʲ
-end
-function Base.adjoint(H::FourthOrderTensorValue{D,<:Real}) where {D}
-  Base.depwarn("`H'` for a `FourthOrderTensorValue` is deprecated, use `H'ᵏˡⁱʲ` instead.", :adjoint)
-  H'ᵏˡⁱʲ
-end
-
 
 # =====================
 # Norm
 # =====================
 # Gridap defines the (Frobenius) norm for the tensors of order 1 and 2 only. It is also used by `isapprox`.
-# (Gridap's `inner` of two fourth-order tensors allocates: a single sum of 81 terms.)
 
 LinearAlgebra.norm(A::HighOrderTensorValue{S,<:Real}) where {S} = sqrt(sum(abs2, Tuple(A)))
-
-
-# =====================
-# muladd (temporary, until a Gridap release > 0.20.10)
-# =====================
-# Julia 1.14 computes the generic matrix-vector product with `muladd(a, b, c)`. Gridap 0.20.10 has no
-# `muladd` for its tensors, and the fallback promotes a scalar and a tensor, which fails: e.g. when Gridap
-# builds the nodes of the Lagrangian elements of order ≥ 2 (`Matrix{Float64} * Vector{VectorValue}`).
-# Gridap defines it after 0.20.10 (gridap/Gridap.jl#1347). The methods are only defined while Gridap does
-# not have them: redefining Gridap's methods would break the precompilation. Remove when Gridap > 0.20.10
-# is required.
-
-if which(muladd, Tuple{Float64,VectorValue{2,Float64},VectorValue{2,Float64}}).module === Base
-  Base.muladd(a::Number, b::MultiValue, c::MultiValue) = a * b + c
-  Base.muladd(a::MultiValue, b::Number, c::MultiValue) = a * b + c
-end
 
 
 # =====================
@@ -248,11 +166,7 @@ end
 # Bonet et al. (2015), Eq. (24): δv : (F × (M × F)) : δu = (δv × F) : M : (δu × F) and δv : ×ᵢ⁴(Σ) : δu = Σ : (δv × δu).
 # Between second-order tensors the product commutes, A × B = B × A; with H it does not, (A × H)ᵀ = Hᵀ × A.
 #
-# Gridap defines `cross` (that is `LinearAlgebra.cross`) for the vectors only and throws an error for the
-# other tensors. The code generated here keeps the nonzero terms of ×ᵢ⁴(A) only (4 out of 9 in each
-# contraction), summed in the order of the contraction (column-major). The result is therefore bitwise
-# identical to the composition with Gridap's `contracted_product`, e.g. `contracted_product(Val(2), H, ×ᵢ⁴(A))`,
-# 3-10× faster and with a negligible compilation time (4 s for that composition).
+# Gridap defines the cross products (`×`). HyperFEM adds ×ᵢ⁴(A), which keeps the nonzero terms only.
 
 "Levi-Civita symbol in 3D."
 levi_civita(i::Int, j::Int, k::Int) = (i - j) * (j - k) * (k - i) ÷ 2
@@ -264,16 +178,6 @@ function cross_term(i::Int, j::Int, k::Int, l::Int)
   (i == k || j == l) && return nothing
   p, q = 6 - i - k, 6 - j - l
   return levi_civita(i, k, p) * levi_civita(j, l, q), p, q
-end
-
-"Expression of the sum of the `terms`, a list of `(sign, expression)`, from left to right."
-function signed_sum(terms)
-  s, e = first(terms)
-  ex = s > 0 ? e : :(-$e)
-  for (s, e) in Iterators.drop(terms, 1)
-    ex = Expr(:call, s > 0 ? :+ : :-, ex, e)
-  end
-  return ex
 end
 
 """
@@ -295,61 +199,3 @@ Fourth-order tensor of the cross product with `A`, `×ᵢ⁴(A)[i,j,k,l] = ε[i,
     FourthOrderTensorValue{3,$T}(($(components...),))
   end
 end
-
-"""
-    cross_contraction(A::TensorValue{3,3}, T)   # ×ᵢ⁴(A) ⋅² T
-    contraction_cross(T, A::TensorValue{3,3})   # T ⋅² ×ᵢ⁴(A)
-
-Double contraction of `×ᵢ⁴(A)` with the tensor `T` (of order 2 to 4), without the zero terms of `×ᵢ⁴(A)`.
-Only for the tensors with all their components stored: the symmetric ones throw an `ArgumentError`.
-"""
-@inline @generated function cross_contraction(A::TensorValue{3,3,TA}, B::MultiValue{S,TB}) where {TA,TB,S}
-  o = length(size(B))
-  all(==(3), size(B)) && o >= 2 || return :(throw(DimensionMismatch("cross_contraction expects 3D tensors of order ≥ 2")))
-  components = map(CartesianIndices(ntuple(_ -> 3, o))) do I
-    i, j, K = I[1], I[2], Tuple(I)[3:end]
-    terms = Tuple{Int,Expr}[]
-    for n in 1:3, m in 1:3
-      t = cross_term(i, j, m, n)
-      t === nothing && continue
-      s, p, q = t
-      push!(terms, (s, :($(component(:tA, (p, q), 3)) * $(component(:tB, (m, n, K...), 3)))))
-    end
-    signed_sum(terms)
-  end
-  quote
-    tA, tB = Tuple(A), Tuple(B)
-    $(tensor_type(o, 3, promote_type(TA, TB)))(($(components...),))
-  end
-end
-
-@inline @generated function contraction_cross(B::MultiValue{S,TB}, A::TensorValue{3,3,TA}) where {TA,TB,S}
-  o = length(size(B))
-  all(==(3), size(B)) && o >= 2 || return :(throw(DimensionMismatch("contraction_cross expects 3D tensors of order ≥ 2")))
-  components = map(CartesianIndices(ntuple(_ -> 3, o))) do I
-    I_ = Tuple(I)
-    F, k, l = I_[1:end-2], I_[end-1], I_[end]
-    terms = Tuple{Int,Expr}[]
-    for n in 1:3, m in 1:3
-      t = cross_term(m, n, k, l)
-      t === nothing && continue
-      s, p, q = t
-      push!(terms, (s, :($(component(:tB, (F..., m, n), 3)) * $(component(:tA, (p, q), 3)))))
-    end
-    signed_sum(terms)
-  end
-  quote
-    tA, tB = Tuple(A), Tuple(B)
-    $(tensor_type(o, 3, promote_type(TA, TB)))(($(components...),))
-  end
-end
-
-# The generated code indexes all the components: the tensors that store only the independent ones are not supported.
-const _SYM_ERROR = "cross products of the symmetric and skew-symmetric tensors are not implemented"
-cross_contraction(::TensorValue{3,3}, ::Union{AbstractSymTensorValue,SkewSymTensorValue,SymFourthOrderTensorValue}) = throw(ArgumentError(_SYM_ERROR))
-contraction_cross(::Union{AbstractSymTensorValue,SkewSymTensorValue,SymFourthOrderTensorValue}, ::TensorValue{3,3}) = throw(ArgumentError(_SYM_ERROR))
-
-@inline Gridap.TensorValues.cross(A::TensorValue{3,3}, B::TensorValue{3,3}) = cross_contraction(A, B)
-@inline Gridap.TensorValues.cross(H::FourthOrderTensorValue{3}, A::TensorValue{3,3}) = contraction_cross(H, A)
-@inline Gridap.TensorValues.cross(A::TensorValue{3,3}, H::FourthOrderTensorValue{3}) = cross_contraction(A, H)
-@inline Gridap.TensorValues.cross(W::ThirdOrderTensorValue{3,3,3}, A::TensorValue{3,3}) = contraction_cross(W, A)
