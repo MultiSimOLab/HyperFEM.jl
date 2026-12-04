@@ -147,7 +147,7 @@ end
   # is not closed (the work of the Dirichlet reactions is not tracked)
   nls = NewtonRaphson(LUSolver(); maxiter=30, atol=1e-10, rtol=1e-10, verbose=1)
   m = TransientModel(p.res, p.jac, p.U, p.V, p.bc; scheme=Newmark(), mass=p.mass, nls, neumann=p.neumann, energy=p.en,
-                     initial_acceleration=:solve)
+                     initial_acceleration=:solve, track_energies=true)
   text = captured(() -> solve!(m; stepping=TimeStepping(; Δt=t_end / 4, t_end)))
   lines = split(text, '\n')
   steplines = filter(l -> startswith(l, "step"), lines)
@@ -184,13 +184,19 @@ end
     b = linear_bar(; traction)
     nls = NewtonRaphson(LUSolver(); maxiter=30, atol=1e-12, rtol=1e-12, verbose=1)
     m = TransientModel(b.res, b.jac, b.U, b.V, b.bc; scheme=Newmark(), mass=b.mass, nls, energy=b.en, neumann=b.neumann,
-                       vh=b.v0, initial_acceleration=:solve)
+                       vh=b.v0, initial_acceleration=:solve, track_energies=true)
     text = captured(() -> solve!(m; stepping=TimeStepping(; Δt=0.05, t_end=1.0)))
     e = get_energies(m)
     @test abs(e.balance) <= 1e-10 * (e.K + e.Π)
     traction || @test e.W == 0.0
     @test count(l -> startswith(l, "step"), split(text, '\n')) == 20
   end
+  # the default solver (verbose = 1): one line per step without energies, nothing tracked
+  b = linear_bar()
+  m = TransientModel(b.res, b.jac, b.U, b.V, b.bc; scheme=Newmark(), mass=b.mass, energy=b.en, vh=b.v0)
+  steplines = filter(l -> startswith(l, "step"), split(captured(() -> solve!(m; stepping=TimeStepping(; Δt=0.1, t_end=0.3))), '\n'))
+  @test length(steplines) == 3 && !any(l -> occursin("K = ", l), steplines)
+  @test isnan(get_energies(m).K)
   # not verbose: nothing tracked, nothing printed
   b = linear_bar()
   nls = NewtonRaphson(LUSolver(); maxiter=30, atol=1e-12, rtol=1e-12, verbose=0)

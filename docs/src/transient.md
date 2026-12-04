@@ -162,11 +162,13 @@ residual is the gradient of `energy` and the mass and damping matrices are symme
 level the driver cannot derive that functional from the forms: `stage_energy(ctx) = y -> …` gives it on
 the stage FE function, or the line searches run without their energy check.
 
-With `verbose = 1` one line per time step: step, time, Δt, Newton iterations, residual, the error
-estimate when adaptive, the kinetic energy `K = ½ ∫ρ v⋅v` (from the mass form on the velocity of the
+The default solver of `TransientModel` (and of `StaticNonlinearModel`) has `verbose = 1`: one line per
+time step with step, time, Δt, Newton iterations, residual and the error estimate when adaptive, and a summary
+at the end. The energies are tracked with `verbose = 2` or `track_energies = true` (one evaluation of each
+energy per step); the line then adds the kinetic energy `K = ½ ∫ρ v⋅v` (from the mass form on the velocity of the
 history, or from the `kinetic(vh)` functional), the stored energy `Π` of `energy`, their sum, the
 balance `W − ΔK − ΔΠ` accumulated since the start (`W` the work of the `neumann` loads by the trapezoidal
 rule; the numerical and physical dissipation, the work of loads written inside `res` and of the
-Dirichlet reactions are not tracked), convergence and time. With `verbose = 2` the header of every step
-and the Newton iterations. The final summary adds the balance, the accepted, rejected and bisected
+Dirichlet reactions are not tracked). With `verbose = 2` also the header of every step and the Newton
+iterations. The final summary adds the balance, the accepted, rejected and bisected
 steps and the range of Δt; `get_energies(m)` returns the last values.
