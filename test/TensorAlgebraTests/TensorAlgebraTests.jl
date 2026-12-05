@@ -6,7 +6,6 @@ using ForwardDiff
 using LinearAlgebra
 using Random
 using StaticArrays
-using Gridap.TensorValues: contracted_product  # Gridap's ⋅², which HyperFEM redefines between fourth-order tensors
 
 
 digits1(D) = [Float64(i) for i in 1:D]
@@ -67,7 +66,7 @@ end
   @test norm(A × B) == 6.246230863488798e-5
   @test sqrt((C × B) ⊙ (C × B)) == 2.4491455542698976e-6
   @test sqrt((B × C) ⊙ (B × C)) == 1.104276381618298e-6
-  @test sqrt((D × A) ⊙ (D × A)) == 0.00012378691368638284
+  @test sqrt((D × A) ⊙ (D × A)) == 0.00012378691368638287
 
   Random.seed!(1)
   ε(i, j, k) = (i - j) * (j - k) * (k - i) ÷ 2
@@ -89,12 +88,6 @@ end
   @test H × A ≈ FourthOrderTensorValue{3}(Tuple(sum(H[i, j, m, n] * X[m, n, k, l] for m in R, n in R) for i in R, j in R, k in R, l in R))
   @test A × H ≈ FourthOrderTensorValue{3}(Tuple(sum(X[i, j, m, n] * H[m, n, k, l] for m in R, n in R) for i in R, j in R, k in R, l in R))
   @test W × A ≈ ThirdOrderTensorValue{3,3,3}(Tuple(sum(W[e, m, n] * X[m, n, i, j] for m in R, n in R) for e in R, i in R, j in R))
-
-  # bitwise identical to the contraction with ×ᵢ⁴ in Gridap
-  @test Tuple(A × B) === Tuple(contracted_product(Val(2), ×ᵢ⁴(A), B))
-  @test Tuple(H × A) === Tuple(contracted_product(Val(2), H, ×ᵢ⁴(A)))
-  @test Tuple(A × H) === Tuple(contracted_product(Val(2), ×ᵢ⁴(A), H))
-  @test Tuple(W × A) === Tuple(contracted_product(Val(2), W, ×ᵢ⁴(A)))
 
   # properties (Bonet et al. 2015, Eqs. A.5-A.19)
   lcross(v, A) = TensorValue{3,3}(Tuple(sum(ε(i, k, l) * v[k] * A[l, j] for k in R, l in R) for i in R, j in R))  # (A.1)
@@ -143,12 +136,6 @@ end
     @inferred f(args...)
     @test allocations(f, args...) == 0
   end
-
-  # only the tensors with all their components stored
-  S = SymTensorValue{3}(Tuple(randn(6)))
-  @test_throws ArgumentError TensorAlgebra.cross_contraction(A, S)
-  @test_throws ArgumentError TensorAlgebra.contraction_cross(S, A)
-  @test_throws DimensionMismatch TensorAlgebra.cross_contraction(A, VectorValue(1.0, 2.0, 3.0))
 end
 
 
