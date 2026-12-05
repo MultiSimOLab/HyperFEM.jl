@@ -12,13 +12,13 @@ the continuous Lagrangian space of order `order` over the triangulation of `dΩ`
 - `mass = :lumped` (default): the value at a node is the average of `x` weighted by its shape function,
   `bᵢ / ∫ Nᵢ dΩ`. It stays within the range of `x` (no overshoot where `x` jumps, e.g. between materials) and
   solves nothing, but it smooths the nodes of the boundary towards the interior. Only for `order = 1`.
-- `mass = :consistent`: the L2 projection, `M a = b` with the scalar mass `M` factorised once. Exact for the fields
-  of the space and valid for any order, but it overshoots where `x` jumps. The mass is integrated exactly,
-  whatever the quadrature of `dΩ`.
+- `mass = :consistent`: the L2 projection, `M a = b` with the scalar mass `M` factorised once (and integrated
+  exactly). Valid for any order and exact for the fields of the space when `dΩ` integrates `Nᵢ x` exactly (degree
+  `2order` on simplices), but it overshoots where `x` jumps.
 
 Scalar, vector and tensor fields share the scalar mass. The space has no Dirichlet conditions. With
-`backend = :compiled` the right-hand side is a compiled kernel (`using HyperFEMKernels`); `x` may then hold a
-`KernelState`, provided `dΩ` is the measure of the state.
+`backend = :compiled` the right-hand side is a compiled kernel (`using HyperFEMKernels`). `x` may hold internal
+variables (`CellState`, `KernelState`), provided `dΩ` is the measure of the state.
 
 ```julia
 proj = L2Projector(dΩ)                          # once
@@ -32,7 +32,7 @@ struct L2Projector{B<:AbstractBackend,S,M}
   mass::Symbol
   M::M                   # lumped weights (Vector) or factorisation of the consistent mass
   backend::B
-  caches::Dict{DataType,Any}
+  caches::Dict{Type,Any}
 end
 
 function L2Projector(dΩ::Measure; order::Int=1, mass::Symbol=:lumped, backend=:lazy)
@@ -46,7 +46,7 @@ function L2Projector(dΩ::Measure; order::Int=1, mass::Symbol=:lumped, backend=:
   Vs = FESpace(Ω, ReferenceFE(lagrangian, Float64, order); conformity=:H1)
   M = mass === :lumped ? assemble_vector(v -> ∫(v)dΩ, Vs) :
       cholesky(Symmetric(assemble_matrix((u, v) -> ∫(u * v)Measure(Ω, 2order), Vs, Vs)))   # exact quadrature
-  L2Projector(dΩ, order, Vs, mass, M, as_backend(backend), Dict{DataType,Any}())
+  L2Projector(dΩ, order, Vs, mass, M, as_backend(backend), Dict{Type,Any}())
 end
 
 """
@@ -70,7 +70,8 @@ function L2_projection!(xh::FEFunction, x, P::L2Projector)
   x = _as_cellfield(x, P.dΩ)
   c = _l2_cache!(P, _get_cell_field_type(x, P.dΩ))
   get_fe_space(xh) === c.VT ||
-    throw(ArgumentError("HyperFEM: L2_projection!: the FE function is not a result of this projector for a field of this type"))
+    throw(ArgumentError("HyperFEM: L2_projection!: the FE function must be a result of `L2_projection(x, P)` with " *
+                        "this projector and a field of the same type"))
   _project!(get_free_dof_values(xh), P, c, x)
   xh
 end
@@ -86,17 +87,18 @@ _as_cellfield(x::CellField, dΩ) = x
 _as_cellfield(x::Function, dΩ) = CellField(x, _get_triangulation(dΩ))
 _as_cellfield(x::Number, dΩ) = CellField(x, _get_triangulation(dΩ))
 
-# the values of x as the components of a vector (the test function of the right-hand side)
+# the independent components of x as a vector (the test function of the right-hand side)
 _flat(a::Real) = a
-_flat(a::MultiValue) = VectorValue(a.data)
-_ncomp(::Type{<:Real}) = 1
-_ncomp(::Type{T}) where {T<:MultiValue} = length(zero(T).data)
+_flat(a::T) where {T<:MultiValue} =
+  VectorValue(ntuple(i -> Gridap.TensorValues.indep_comp_getindex(a, i), Val(_ncomp(T))))
+_ncomp(::Type{T}) where {T} = Gridap.TensorValues.num_indep_components(T)
 
 struct _L2Cache{VT,W}
   VT::VT                  # continuous space of the values (type T)
   W::W                    # space of the test function of the right-hand side (Float64 or VectorValue{n})
   b::Vector{Float64}
   X::Matrix{Float64}      # nodes × components
+  Y::Matrix{Float64}      # solution of the consistent mass (X itself with the lumped one)
   nodeW::Vector{Int}; compW::Vector{Int}
   nodeT::Vector{Int}; compT::Vector{Int}
   rhs::Base.RefValue{Any} # cache of the backend (assembler or compiled operator)
@@ -109,15 +111,17 @@ function _l2_cache!(P::L2Projector, T::Type)
     S = n == 1 ? Float64 : VectorValue{n,Float64}
     if T === Float64                     # the scalar space of the projector itself
       N = num_free_dofs(P.space)
-      return _L2Cache(P.space, P.space, zeros(N), zeros(N, 1), collect(1:N), ones(Int, N), collect(1:N), ones(Int, N),
-                      Ref{Any}(nothing))
+      X = zeros(N, 1)
+      return _L2Cache(P.space, P.space, zeros(N), X, P.mass === :lumped ? X : zeros(N, 1), collect(1:N), ones(Int, N),
+                      collect(1:N), ones(Int, N), Ref{Any}(nothing))
     end
     VT = FESpace(Ω, ReferenceFE(lagrangian, T, P.order); conformity=:H1)
     W = T === S ? VT : FESpace(Ω, ReferenceFE(lagrangian, S, P.order); conformity=:H1)
     nodeW, compW = _node_and_comp(W, S, P.space, P.order, n)
     nodeT, compT = W === VT || _same_dofs(get_cell_dof_ids(W), get_cell_dof_ids(VT)) ? (nodeW, compW) :
                    _node_and_comp(VT, T, P.space, P.order, n)
-    _L2Cache(VT, W, zeros(num_free_dofs(W)), zeros(num_free_dofs(P.space), n), nodeW, compW, nodeT, compT,
+    X = zeros(num_free_dofs(P.space), n)
+    _L2Cache(VT, W, zeros(num_free_dofs(W)), X, P.mass === :lumped ? X : similar(X), nodeW, compW, nodeT, compT,
              Ref{Any}(nothing))
   end
 end
@@ -163,10 +167,11 @@ function _project!(vals, P::L2Projector, c::_L2Cache, x)
   if P.mass === :lumped
     X ./= P.M
   else
-    X .= P.M \ X
+    ldiv!(c.Y, P.M, X)
   end
+  Y = c.Y
   for g in eachindex(vals)
-    vals[g] = X[c.nodeT[g], c.compT[g]]
+    vals[g] = Y[c.nodeT[g], c.compT[g]]
   end
   vals
 end

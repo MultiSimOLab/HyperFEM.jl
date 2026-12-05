@@ -108,6 +108,17 @@ const L2_TEST_BACKENDS = Tuple(Symbol.(strip.(split(get(ENV, "HYPERFEM_TEST_BACK
     end
   end
 
+  # internal variables at the integration points; types with dependent components; a type given as a UnionAll;
+  # a destination triangulation that is another object
+  cs = CellState(2.0, dΩ3)
+  @test all(≈(2.0), get_free_dof_values(L2_projection(3.0 * cs, L2Projector(dΩ3))) ./ 3.0)
+  Q = Gridap.TensorValues.SymTracelessTensorValue(1.0, 2.0, 3.0, 4.0, 5.0)
+  @test all(get_free_dof_values(interpolate_L2_field(CellField(Q, Ω3), dΩ3)) .≈ repeat([1.0, 2.0, 3.0, 4.0, 5.0], num_free_dofs(VT) ÷ 9))
+  @test get_free_dof_values(interpolate_L2_field(A, dΩ3, Ω3, TensorValue{3,3,Float64})) == get_free_dof_values(interpolate_L2_field(A, dΩ3))
+  Ah2 = interpolate_L2_field(A, dΩ3, Triangulation(m3))
+  @test get_free_dof_values(Ah2) ≈ get_free_dof_values(interpolate_L2_field(A, dΩ3))
+
+  @test_throws ArgumentError L2_projection!(interpolate_L2_field(A, dΩ3), A, L2Projector(dΩ3))
   @test_throws ArgumentError L2Projector(dΩ3; order=2)        # lumped: order 1 only
   @test_throws ArgumentError L2Projector(dΩ3; order=0)
   @test_throws ArgumentError L2Projector(dΩ3; mass=:diagonal)

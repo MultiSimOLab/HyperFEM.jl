@@ -349,7 +349,8 @@ inferred from `x`. Each call builds the projector again: to project at every ste
 function interpolate_L2_field(x, dΩ::Measure, Ω₂::Triangulation=_get_triangulation(dΩ), T::Type=_get_cell_field_type(x, dΩ); order::Int=1)
   order ≥ 1 || throw(ArgumentError("The order must be greater or equal than 1. Got $order"))
   P = L2Projector(dΩ; order, mass=order == 1 ? :lumped : :consistent)
-  xh = _project(P, _as_cellfield(x, dΩ), T)
+  x = _as_cellfield(x, dΩ)
+  xh = _project(P, x, isconcretetype(T) ? T : _get_cell_field_type(x, dΩ))
   Ω₂ === _get_triangulation(dΩ) && return xh
   interpolate_everywhere(xh, FESpace(Ω₂, ReferenceFE(lagrangian, T, order), conformity=:H1))
 end

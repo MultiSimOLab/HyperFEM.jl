@@ -95,9 +95,11 @@ end
 # is evaluated; the next projections update the form (a new field x) without building new tables
 function HyperFEM.ComputationalModels.projection_rhs!(::CompiledBackend, b, lf, jf, W, previous)
     r = (u, v) -> lf(v)
-    op = previous isa KernelOperator ? update(previous, r, jf) : KernelOperator(r, jf, W, W; jacobian=:matrixfree)
-    residual!(b, op, zero_initial_guess(op))
-    op
+    op0, x0 = previous === nothing ? (nothing, nothing) : previous
+    op = op0 isa KernelOperator ? update(op0, r, jf) : KernelOperator(r, jf, W, W; jacobian=:matrixfree)
+    x0 === nothing && (x0 = zero_initial_guess(op))
+    residual!(b, op, x0)
+    (op, x0)
 end
 
 function HyperFEM.ComputationalModels.load_vector!(::CompiledBackend, b, lf, U, V, assem, previous)
