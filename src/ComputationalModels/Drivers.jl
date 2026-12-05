@@ -135,9 +135,10 @@ untyped). `stale` records that `K` was re-assembled since the last numerical set
 the setup (the factorisation of a direct solver) only then (`numerical_setup!(cache)`); code that
 changes `K` by other means sets it.
 
-The model builds its cache without values (`assembled = false`, `ns === nothing`, the symbolic setup `ss`
-kept): the first solve assembles and creates the numerical setup. This constructor, with a numerical setup
-already built, gives an assembled cache.
+The model builds its cache without values (`assembled = false`: `K` not assembled; `ns === nothing`; the
+symbolic setup `ss` kept): the first solve assembles and creates the numerical setup. `loaded` records that `b`
+holds the vector of the model's own linear form (true for a model without one). This constructor, with a
+numerical setup already built, gives an assembled cache.
 """
 mutable struct LinearSystemCache{NS,TK,TB,TX,A,B<:AbstractBackend,SS}
     ns::Union{Nothing,NS}
@@ -149,22 +150,25 @@ mutable struct LinearSystemCache{NS,TK,TB,TX,A,B<:AbstractBackend,SS}
     op::Any
     stale::Bool
     assembled::Bool
+    loaded::Bool
     const ss::SS
 end
 
 LinearSystemCache(ns, K, b, x, assem, backend, op) =
     LinearSystemCache{typeof(ns),typeof(K),typeof(b),typeof(x),typeof(assem),typeof(backend),Nothing}(
-        ns, K, b, x, assem, backend, op, false, true, nothing)
+        ns, K, b, x, assem, backend, op, false, true, true, nothing)
 
 # cache of a model that has assembled nothing yet: the numerical setup is created at the first solve
-function _unassembled_cache(ss, K, b, x, assem, backend, op)
+function _unassembled_cache(ss, K, b, x, assem, backend, op, loaded)
     NS = Base.promote_op(numerical_setup, typeof(ss), typeof(K))
     LinearSystemCache{NS,typeof(K),typeof(b),typeof(x),typeof(assem),typeof(backend),typeof(ss)}(
-        nothing, K, b, x, assem, backend, op, false, false, ss)
+        nothing, K, b, x, assem, backend, op, false, false, loaded, ss)
 end
 
 "Numerical setup of the linear solver for `K`: created at the first call, then updated only if `K` changed."
 function Algebra.numerical_setup!(c::LinearSystemCache{NS}) where {NS}
+    c.assembled || error("HyperFEM: the linear system is not assembled yet: solve the model or call " *
+                         "HyperFEM.ComputationalModels.ensure_assembled!(m) first")
     if c.ns === nothing
         c.ns = numerical_setup(c.ss, c.K)
         c.stale = false
@@ -510,8 +514,8 @@ the model's functors); with a vector of linear forms `lfs` one matrix is solved 
 right-hand sides on the repeated spaces of `U0`, `V0`. The constructor only allocates: the first solve
 (`solve!` or a functor, whatever `Assembly`) assembles the system with the Dirichlet values and
 parameters of that moment and factorises the matrix (numerical setup of `ls`); later solves do it
-again only when re-assembled (`Assembly = true`). `ensure_assembled!(m)` assembles a model that has
-not been solved yet (to read `m.caches.K`).
+again only when re-assembled (`Assembly = true`). `HyperFEM.ComputationalModels.ensure_assembled!(m)`
+assembles a model that has not been solved yet (to read `m.caches.K`).
 `backend` selects who assembles (see `linear_system`): `:lazy` (default), `:compiled`
 (HyperFEMKernels extension, `using HyperFEMKernels`) or an [`AbstractBackend`](@ref); `assem_U`
 is a custom Gridap assembler for the lazy backend only (see `assembler`).
@@ -538,7 +542,7 @@ struct StaticLinearModel{A,B,C,D,E} <: ComputationalModel
         x = multi ? repeated_allocate_in_domain(length(lf), K) :
             get_free_dof_values(xh === nothing ? FEFunction(U0, zero_free_values(U0)) : xh)
         fill!(x, zero(eltype(x)))
-        caches = _unassembled_cache(symbolic_setup(ls, K), K, b, x, assem, bk, op)
+        caches = _unassembled_cache(symbolic_setup(ls, K), K, b, x, assem, bk, op, !(lf isa Function))
 
         A, B, C = typeof(lf), typeof(bf), typeof(spaces)
         D, E = typeof(dirbc), typeof(caches)
@@ -576,7 +580,7 @@ function assemble_stiffness!(m::StaticLinearModel, bf, U, V, assem)
     c = m.caches
     c.op = linear_system!(c.backend, c.K, c.b, bf, nothing, U, V, assem, c.op)
     c.stale = true
-    c.assembled |= !(m.lf isa Function)     # with a linear form of its own, the model is assembled with its vector
+    c.assembled = true
     nothing
 end
 
@@ -589,16 +593,21 @@ matrix alone), with the current Dirichlet values; otherwise does nothing.
 function ensure_assembled!(m::StaticLinearModel)
     c = m.caches
     c.assembled && return m
-    if m.lf isa Function
-        U, V = m.spaces
-        c.op = linear_system!(c.backend, c.K, c.b, m.bf, m.lf, U, V, c.assem, c.op)
-        c.stale = true
-        c.assembled = true
-    else
-        U, V = m.spaces
+    U, V = m.spaces
+    m.lf isa Function ? _assemble_system!(m) :
         m.lf === nothing ? assemble_stiffness!(m, m.bf, U, V, c.assem) : assemble_stiffness!(m, m.bf, U[1], V[1], c.assem)
-    end
     m
+end
+
+# the matrix and the vector of the model's own linear form, with the current Dirichlet values
+function _assemble_system!(m::StaticLinearModel)
+    c = m.caches
+    U, V = m.spaces
+    c.op = linear_system!(c.backend, c.K, c.b, m.bf, m.lf, U, V, c.assem, c.op)
+    c.stale = true
+    c.assembled = true
+    c.loaded = true
+    nothing
 end
 
 
@@ -617,13 +626,7 @@ function solve!(m::StaticLinearModel; Assembly=true, post=_NO_POST)
     reset!(post)
     U, V = m.spaces
     c = m.caches
-    if Assembly
-        c.op = linear_system!(c.backend, c.K, c.b, m.bf, m.lf, U, V, c.assem, c.op)
-        c.stale = true
-        c.assembled = true
-    else
-        ensure_assembled!(m)
-    end
+    (Assembly || !c.assembled || !c.loaded) && _assemble_system!(m)
     Algebra.solve!(c.x, numerical_setup!(c), c.b)
     post(1.0)
     vtk_save(post)

@@ -111,8 +111,32 @@ const LINEAR_TEST_BACKENDS = Tuple(Symbol.(strip.(split(get(ENV, "HYPERFEM_TEST_
   TrialFESpace!(p.U, p.bc, 2.0)
   x2 = get_free_dof_values(solve(LUSolver(), AffineFEOperator(p.a, p.l, p.U, p.V)))
   @test solve!(m; Assembly=false) ≈ x2 && (ls.setups, ls.updates) == (1, 0)
-  # ensure_assembled! gives the matrix of the constructor of before, without a setup
+  TrialFESpace!(p.U, p.bc, 1.0)
+  # first call with the matrix alone on a model with its own linear form: its vector is assembled later
+  ls = CountingLinearSolver(0, 0)
+  m = StaticLinearModel(p.l, p.a, p.U, p.V, p.bc; ls, backend)
+  solve!(m, ones(num_free_dofs(p.U)); Assembly=true)
+  @test solve!(m; Assembly=false) ≈ xref
+  # the functor and the model with several linear forms as first calls
+  ls = CountingLinearSolver(0, 0)
+  m0 = StaticLinearModel(p.a, p.U, p.V, p.bc; ls, backend)
+  bref = assemble_matrix(p.a, p.U, p.V) * xref
+  @test m0(copy(bref)) ≈ xref && (ls.setups, ls.updates) == (1, 0)
+  mv = StaticLinearModel([p.l, p.l2], p.a, p.U, p.V, p.bc; ls=CountingLinearSolver(0, 0), backend)
+  x1, x2 = HyperFEM.ComputationalModels.blocks(solve!(mv; Assembly=false))
+  @test norm(x1) > 0 && x2 ≈ 2 .* x1
+  # ensure_assembled! gives the matrix of the constructor of before, without a setup; a setup before it is an error
   m = StaticLinearModel(p.a, p.U, p.V, p.bc; ls=CountingLinearSolver(0, 0), backend)
+  @test_throws ErrorException numerical_setup!(m.caches)
   HyperFEM.ComputationalModels.ensure_assembled!(m)
   @test m.caches.K ≈ assemble_matrix(p.a, p.U, p.V) && m.caches.ns === nothing
+end
+
+@testset "LinearSystemCache with a numerical setup given (assembled)" begin
+  p = linear_test_problem()
+  K = assemble_matrix(p.a, p.U, p.V)
+  ns = numerical_setup(symbolic_setup(LUSolver(), K), K)
+  b = zeros(size(K, 1))
+  c = LinearSystemCache(ns, K, b, copy(b), nothing, HyperFEM.Backends.LazyBackend(), nothing)
+  @test c.assembled && !c.stale && numerical_setup!(c) === ns
 end
