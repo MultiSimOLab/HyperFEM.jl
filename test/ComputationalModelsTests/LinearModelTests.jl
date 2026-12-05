@@ -1,5 +1,5 @@
-# StaticLinearModel: one constructor for the three forms of the problem, and a numerical setup of the
-# linear solver only when the matrix was re-assembled.
+# StaticLinearModel: one constructor for the three forms of the problem, nothing assembled at construction,
+# and a numerical setup of the linear solver only when the matrix was (re-)assembled.
 using Gridap, Gridap.FESpaces, Gridap.Algebra
 using HyperFEM
 using LinearAlgebra
@@ -44,8 +44,8 @@ end
   xref = get_free_dof_values(solve(LUSolver(), AffineFEOperator(p.a, p.l, p.U, p.V)))
   ls = CountingLinearSolver(0, 0)
   m = StaticLinearModel(p.l, p.a, p.U, p.V, p.bc; ls)
-  @test (ls.setups, ls.updates) == (1, 0) && !m.caches.stale
-  x = solve!(m; Assembly=false)                      # the system of the constructor, no new setup
+  @test (ls.setups, ls.updates) == (0, 0) && m.caches.ns === nothing    # the constructor only allocates
+  x = solve!(m; Assembly=false)                      # never assembled: assembled and set up once
   @test x == xref && (ls.setups, ls.updates) == (1, 0)
   x = solve!(m; Assembly=true)                       # re-assembled: one update
   @test x == xref && (ls.setups, ls.updates) == (1, 1) && !m.caches.stale
@@ -68,11 +68,11 @@ end
   # matrix-only model and the model with several linear forms: the same constructor
   ls = CountingLinearSolver(0, 0)
   m0 = StaticLinearModel(p.a, p.U, p.V, p.bc; ls)
-  @test m0.lf === nothing && (ls.setups, ls.updates) == (1, 0)
+  @test m0.lf === nothing && (ls.setups, ls.updates) == (0, 0)
   @test solve!(m0, b; Assembly=false) == xref && (ls.setups, ls.updates) == (1, 0)
   ls = CountingLinearSolver(0, 0)
   mv = StaticLinearModel([p.l, p.l2], p.a, p.U, p.V, p.bc; ls)
-  @test mv isa StaticLinearModel{<:AbstractVector} && (ls.setups, ls.updates) == (1, 0)
+  @test mv isa StaticLinearModel{<:AbstractVector} && (ls.setups, ls.updates) == (0, 0)
   xv = solve!(mv; Assembly=false)
   @test (ls.setups, ls.updates) == (1, 0)
   @test length(HyperFEM.ComputationalModels.blocks(xv)) == 2
@@ -88,7 +88,31 @@ end
   m0 = StaticLinearModel(p.a, p.U, p.V, p.bc; ls)
   fh() = interpolate_everywhere(x -> x[1], p.U)       # the functor solves into the free values of its argument
   bref = assemble_vector(v -> ∫(fh() * v)p.dΩ, p.V)
-  xf = copy(m0(fh(); Measure=p.dΩ))
+  xf = copy(m0(fh(); Measure=p.dΩ))                  # a functor before any solve assembles the matrix
   @test xf ≈ m0.caches.K \ bref && (ls.setups, ls.updates) == (1, 0)
   @test copy(m0(fh(); Measure=p.dΩ, Assembly=true)) == xf && (ls.setups, ls.updates) == (1, 1)
+  ls = CountingLinearSolver(0, 0)
+  m0 = StaticLinearModel(p.a, p.U, p.V, p.bc; ls)
+  @test m0(copy(b)) == xref && (ls.setups, ls.updates) == (1, 0)
+end
+
+const LINEAR_TEST_BACKENDS = Tuple(Symbol.(strip.(split(get(ENV, "HYPERFEM_TEST_BACKENDS", "lazy,compiled"), ","))))
+:compiled in LINEAR_TEST_BACKENDS && @eval using HyperFEMKernels
+
+@testset "StaticLinearModel: one assembly and one setup for construction + solve! ($backend)" for backend in LINEAR_TEST_BACKENDS
+  p = linear_test_problem()
+  xref = get_free_dof_values(solve(LUSolver(), AffineFEOperator(p.a, p.l, p.U, p.V)))
+  ls = CountingLinearSolver(0, 0)
+  m = StaticLinearModel(p.l, p.a, p.U, p.V, p.bc; ls, backend)
+  @test solve!(m) ≈ xref && (ls.setups, ls.updates) == (1, 0)
+  # Dirichlet values changed after construction: the first solve assembles with them
+  ls = CountingLinearSolver(0, 0)
+  m = StaticLinearModel(p.l, p.a, p.U, p.V, p.bc; ls, backend)
+  TrialFESpace!(p.U, p.bc, 2.0)
+  x2 = get_free_dof_values(solve(LUSolver(), AffineFEOperator(p.a, p.l, p.U, p.V)))
+  @test solve!(m; Assembly=false) ≈ x2 && (ls.setups, ls.updates) == (1, 0)
+  # ensure_assembled! gives the matrix of the constructor of before, without a setup
+  m = StaticLinearModel(p.a, p.U, p.V, p.bc; ls=CountingLinearSolver(0, 0), backend)
+  HyperFEM.ComputationalModels.ensure_assembled!(m)
+  @test m.caches.K ≈ assemble_matrix(p.a, p.U, p.V) && m.caches.ns === nothing
 end
