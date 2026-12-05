@@ -77,6 +77,7 @@ const L2_TEST_BACKENDS = Tuple(Symbol.(strip.(split(get(ENV, "HYPERFEM_TEST_BACK
   xc = get_free_dof_values(L2_projection(x1, L2Projector(dΩ1; mass=:consistent)))
   @test xc ≈ get_free_dof_values(L2_projection(x1, FESpace(m1, ReferenceFE(lagrangian, Float64, 1)), Measure(Triangulation(m1), 2)))
   @test minimum(xc) < 1.0 && maximum(xc) > 4.0
+  @test get_free_dof_values(interpolate_L2_field(x1, dΩ1; mass=:consistent)) ≈ xc
 
   # a tensor field in 3D: the consistent mass is L2_projection; a constant is exact with both masses
   m3 = CartesianDiscreteModel((0, 1, 0, 1, 0, 1), (4, 3, 2))
