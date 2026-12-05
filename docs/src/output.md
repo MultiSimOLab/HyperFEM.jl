@@ -31,9 +31,10 @@ The schedule selects the steps written, not the callback: `get_history` keeps ev
 compute (an L2 projection) can be skipped on the other steps with `is_write_step(post)`:
 
 ```julia
+proj = L2Projector(dΩ)          # once: the mass of the projection (see below)
 post = PostProcessor(comp_model; filepath=simdir, when=Every(10)) do post
   is_write_step(post) || return
-  σh = interpolate_L2_field(σ ∘ (F∘∇(get_state(post))'), dΩ)
+  σh = L2_projection(σ ∘ (F∘∇(get_state(post))'), proj)
   write_step(post, Ω, "σ" => σh)
 end
 ```
@@ -53,8 +54,24 @@ vertex (`createvtk` builds a discontinuous mesh and evaluates every field at eve
 
 Any other field (a gradient, `J∘F∘∇(uh)'`, a function of x) is evaluated by Gridap at the vertices and averaged,
 with a warning the first time: correct for continuous fields, an average of the cells around each point for
-discontinuous ones. To write it exactly, project it first (`interpolate_L2_field`, `L2_projection`); internal
-variables (`CellState`, `KernelState`) must be projected too.
+discontinuous ones. To write it exactly, project it first; internal variables (`CellState`, `KernelState`) must be
+projected too.
+
+## Projecting fields
+
+`L2Projector(dΩ; order=1, mass=:lumped, backend=:lazy)` projects a field known at the integration points of `dΩ`
+(a stress, an internal variable) onto the continuous space of order `order`. The mass is assembled once; each
+`L2_projection(x, proj)` (or `L2_projection!(xh, x, proj)`) only integrates `x` against the shape functions, with the
+backend given (`:compiled` with HyperFEMKernels loaded).
+
+- `mass = :lumped`: the value at a node is the average of `x` over the cells around it, weighted by its shape
+  function. It never leaves the range of `x`, so it draws no false peaks where `x` jumps (between materials), but
+  it smooths the boundary nodes towards the interior. Order 1 only.
+- `mass = :consistent`: the L2 projection, exact for the fields of the space and valid for any order; it overshoots
+  where `x` jumps.
+
+`interpolate_L2_field(x, dΩ)` does the same in one call (lumped for order 1, consistent for higher orders) and builds
+the projector each time; `L2_projection(x, V, dΩ)` projects onto any space `V`, assembling its mass each time.
 
 Measured per step with this writer (in HyperShape, issue #257; the same figures within 20 % here) on an Apple M5
 Max (Julia 1.13, 4 threads), three fields (P0, projected P1, P1 vector):

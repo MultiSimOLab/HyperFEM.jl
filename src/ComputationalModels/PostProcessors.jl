@@ -340,26 +340,26 @@ end
 """
     interpolate_L2_field(x, dΩ, [Ω₂], [T]; [order=1])
 
-Projects `x` onto a discontinuous space of order `order-1` over the triangulation of `dΩ` and interpolates the result
-into a continuous space of order `order` (over `Ω₂` if given); the type `T` is inferred from `x`. At a node shared by
-several cells the value is that of one of them (the last visited), not an average: for fields that jump between
-elements use [`L2_projection`](@ref) onto a continuous space; for scalar metrics integrate `x` directly.
+Projects `x` onto the continuous space of order `order` over the triangulation of `dΩ` with an [`L2Projector`](@ref)
+(lumped mass for `order = 1`: the value at a node is the average of `x` weighted by its shape function; consistent
+mass for `order > 1`), and interpolates the result into the continuous space of `Ω₂` if given; the type `T` is
+inferred from `x`. Each call builds the projector again: to project at every step, build an
+[`L2Projector`](@ref) once and call [`L2_projection`](@ref).
 """
 function interpolate_L2_field(x, dΩ::Measure, Ω₂::Triangulation=_get_triangulation(dΩ), T::Type=_get_cell_field_type(x, dΩ); order::Int=1)
   order ≥ 1 || throw(ArgumentError("The order must be greater or equal than 1. Got $order"))
-  Ω₁ = get_triangulation(Gridap.CellData.get_cell_quadrature(dΩ))
-  refL2 = ReferenceFE(lagrangian, T, order - 1)
-  reffe = ReferenceFE(lagrangian, T, order)
-  VL2 = FESpace(Ω₁, refL2, conformity=:L2)
-  VH1 = FESpace(Ω₂, reffe, conformity=:H1)
-  interpolate_everywhere(L2_projection(x, VL2, dΩ), VH1)
+  P = L2Projector(dΩ; order, mass=order == 1 ? :lumped : :consistent)
+  xh = _project(P, _as_cellfield(x, dΩ), T)
+  Ω₂ === _get_triangulation(dΩ) && return xh
+  interpolate_everywhere(xh, FESpace(Ω₂, ReferenceFE(lagrangian, T, order), conformity=:H1))
 end
 
 """
     L2_projection(u, V, dΩ)
 
 Perform an L2 projection of a field `u` onto a finite element
-space `V` defined over the domain `Ω` with measure `dΩ`.
+space `V` defined over the domain `Ω` with measure `dΩ`. It assembles and factorises the mass at each call: to
+project at every step, build an [`L2Projector`](@ref) once.
 """
 function L2_projection(u, V, dΩ::Measure)
   a(w, v) = ∫(w ⊙ v) * dΩ
