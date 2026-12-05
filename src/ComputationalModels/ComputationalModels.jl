@@ -137,6 +137,9 @@ export FieldWriter
 export write_fields
 public FieldNode, plan_field, field_key, node_values!, field_cells, NotFast
 
+include("L2Projectors.jl")
+export L2Projector
+export L2_projection!
 include("PostProcessors.jl")
 export PostProcessor
 export vtk_save

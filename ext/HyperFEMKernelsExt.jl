@@ -91,6 +91,17 @@ function HyperFEM.ComputationalModels.linear_system!(::CompiledBackend, K, b, bf
     op
 end
 
+# right-hand side of an L2Projector: the operator is matrix-free (the mass is never assembled) and only its residual
+# is evaluated; the next projections update the form (a new field x) without building new tables
+function HyperFEM.ComputationalModels.projection_rhs!(::CompiledBackend, b, lf, jf, W, previous)
+    r = (u, v) -> lf(v)
+    op0, x0 = previous === nothing ? (nothing, nothing) : previous
+    op = op0 isa KernelOperator ? update(op0, r, jf) : KernelOperator(r, jf, W, W; jacobian=:matrixfree)
+    x0 === nothing && (x0 = zero_initial_guess(op))
+    residual!(b, op, x0)
+    (op, x0)
+end
+
 function HyperFEM.ComputationalModels.load_vector!(::CompiledBackend, b, lf, U, V, assem, previous)
     previous isa KernelOperator || error("HyperFEM: load_vector! with the kernel backend needs the operator of linear_system")
     op = update(previous, _load_res(lf), previous.jac)

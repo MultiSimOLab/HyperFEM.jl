@@ -62,3 +62,65 @@ end
   @test length(get_free_dof_values(Ah1)) < length(get_free_dof_values(Ah))
   @test_throws ArgumentError interpolate_L2_field(∇(u2h), dΩ4; order=0)
 end
+
+const L2_TEST_BACKENDS = Tuple(Symbol.(strip.(split(get(ENV, "HYPERFEM_TEST_BACKENDS", "lazy,compiled"), ","))))
+:compiled in L2_TEST_BACKENDS && @eval using HyperFEMKernels
+
+@testset "L2Projector" begin
+  # values [1, 2, 4] by cell in 1D: the lumped mass averages the cells around each node (within [1, 4]); the
+  # consistent mass is the L2 projection, which overshoots at the jumps
+  m1 = CartesianDiscreteModel((0, 3), (3,))
+  dΩ1 = Measure(Triangulation(m1), 1)
+  x1 = FEFunction(FESpace(m1, ReferenceFE(lagrangian, Float64, 0), conformity=:L2), [1.0, 2.0, 4.0])
+  @test get_free_dof_values(L2_projection(x1, L2Projector(dΩ1))) ≈ [1.0, 1.5, 3.0, 4.0]
+  @test get_free_dof_values(interpolate_L2_field(x1, dΩ1)) ≈ [1.0, 1.5, 3.0, 4.0]
+  xc = get_free_dof_values(L2_projection(x1, L2Projector(dΩ1; mass=:consistent)))
+  @test xc ≈ get_free_dof_values(L2_projection(x1, FESpace(m1, ReferenceFE(lagrangian, Float64, 1)), Measure(Triangulation(m1), 2)))
+  @test minimum(xc) < 1.0 && maximum(xc) > 4.0
+  @test get_free_dof_values(interpolate_L2_field(x1, dΩ1; mass=:consistent)) ≈ xc
+
+  # a tensor field in 3D: the consistent mass is L2_projection; a constant is exact with both masses
+  m3 = CartesianDiscreteModel((0, 1, 0, 1, 0, 1), (4, 3, 2))
+  Ω3 = Triangulation(m3)
+  dΩ3 = Measure(Ω3, 2)
+  vh = interpolate(x -> VectorValue(x[1] * x[2], x[3]^2, -x[1] * x[3]), FESpace(m3, ReferenceFE(lagrangian, VectorValue{3,Float64}, 1)))
+  A = ∇(vh)' ⋅ ∇(vh)
+  VT = FESpace(Ω3, ReferenceFE(lagrangian, TensorValue{3,3,Float64,9}, 1), conformity=:H1)
+  @test get_free_dof_values(L2_projection(A, L2Projector(dΩ3; mass=:consistent))) ≈ get_free_dof_values(L2_projection(A, VT, dΩ3))
+  C = TensorValue(1.0:9.0...)
+  for mass in (:lumped, :consistent)
+    Ch = L2_projection(CellField(C, Ω3), L2Projector(dΩ3; mass))
+    @test maximum(abs, get_free_dof_values(Ch) - repeat(collect(1.0:9.0), num_free_dofs(VT) ÷ 9)) < 1e-12
+  end
+
+  # the projector is reused: a new state gives the new projection, the same with both backends
+  for mass in (:lumped, :consistent)
+    ref = L2_projection(A, L2Projector(dΩ3; mass))
+    for backend in L2_TEST_BACKENDS
+      @testset "$mass, $backend" begin
+        proj = L2Projector(dΩ3; mass, backend)
+        Ah = L2_projection(A, proj)
+        @test get_free_dof_values(Ah) ≈ get_free_dof_values(ref) rtol = 1e-10
+        get_free_dof_values(vh) .*= 2.0
+        L2_projection!(Ah, A, proj)
+        get_free_dof_values(vh) ./= 2.0
+        @test get_free_dof_values(Ah) ≈ 4 * get_free_dof_values(ref) rtol = 1e-10
+      end
+    end
+  end
+
+  # internal variables at the integration points; types with dependent components; a type given as a UnionAll;
+  # a destination triangulation that is another object
+  cs = CellState(2.0, dΩ3)
+  @test all(≈(2.0), get_free_dof_values(L2_projection(3.0 * cs, L2Projector(dΩ3))) ./ 3.0)
+  Q = Gridap.TensorValues.SymTracelessTensorValue(1.0, 2.0, 3.0, 4.0, 5.0)
+  @test all(get_free_dof_values(interpolate_L2_field(CellField(Q, Ω3), dΩ3)) .≈ repeat([1.0, 2.0, 3.0, 4.0, 5.0], num_free_dofs(VT) ÷ 9))
+  @test get_free_dof_values(interpolate_L2_field(A, dΩ3, Ω3, TensorValue{3,3,Float64})) == get_free_dof_values(interpolate_L2_field(A, dΩ3))
+  Ah2 = interpolate_L2_field(A, dΩ3, Triangulation(m3))
+  @test get_free_dof_values(Ah2) ≈ get_free_dof_values(interpolate_L2_field(A, dΩ3))
+
+  @test_throws ArgumentError L2_projection!(interpolate_L2_field(A, dΩ3), A, L2Projector(dΩ3))
+  @test_throws ArgumentError L2Projector(dΩ3; order=2)        # lumped: order 1 only
+  @test_throws ArgumentError L2Projector(dΩ3; order=0)
+  @test_throws ArgumentError L2Projector(dΩ3; mass=:diagonal)
+end
