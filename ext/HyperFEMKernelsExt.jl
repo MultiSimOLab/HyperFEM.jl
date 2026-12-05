@@ -84,6 +84,15 @@ function HyperFEM.ComputationalModels.linear_system(::CompiledBackend, bf, lf, U
     K, b, op
 end
 
+# the operator and the arrays of `linear_system` without assembling (the first `linear_system!` rebinds the forms)
+function HyperFEM.ComputationalModels.allocate_linear_system(::CompiledBackend, bf, lf, U, V, assem)
+    op = KernelOperator(_linear_res(bf, lf), _linear_jac(bf), U, V)
+    x0 = zero_initial_guess(op)
+    K, b = allocate_jacobian(op, x0), allocate_residual(op, x0)
+    fill!(b, zero(eltype(b)))
+    K, b, op
+end
+
 function HyperFEM.ComputationalModels.linear_system!(::CompiledBackend, K, b, bf, lf, U, V, assem, previous)
     op = _kernel_operator(previous, _linear_res(bf, lf), _linear_jac(bf), U, V)
     _check_pattern(K, op, previous)
