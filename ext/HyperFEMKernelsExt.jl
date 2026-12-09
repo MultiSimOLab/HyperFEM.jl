@@ -16,8 +16,12 @@ using Gridap: ∫, ∇
 using Gridap.Algebra: residual!, jacobian!, zero_initial_guess, SymbolicSetup, NumericalSetup
 using Gridap.Algebra: allocate_residual, allocate_jacobian
 
+# options of the backend for a new operator (`jacobian` only where the Newton may use the matrix-free tangent)
+_options(b::CompiledBackend) = (nthreads=b.nthreads, linear_maps=b.linear_maps)
+
 function HyperFEM.ComputationalModels.build_operator(b::CompiledBackend, res, jac, U, V, assem, previous)
-    previous isa KernelOperator ? update(previous, res, jac) : KernelOperator(res, jac, U, V; jacobian=b.jacobian)
+    previous isa KernelOperator ? update(previous, res, jac) :
+        KernelOperator(res, jac, U, V; jacobian=b.jacobian, _options(b)...)
 end
 
 # Dirichlet projection (`solve!(...; ProjectDirichlet=true)`): the linearised problem
@@ -30,7 +34,8 @@ end
 function HyperFEM.ComputationalModels.dirichlet_projection!(bk::CompiledBackend, A, b, res, jac, uh, ∆U, V, assem, previous)
     r(du, v) = jac(uh, du, v) + res(uh, v)
     j(du, ddu, v) = jac(uh, ddu, v)
-    op = previous isa KernelOperator ? update(previous, r, j) : KernelOperator(r, j, ∆U, V; jacobian=bk.jacobian)
+    op = previous isa KernelOperator ? update(previous, r, j) :
+        KernelOperator(r, j, ∆U, V; jacobian=bk.jacobian, _options(bk)...)
     _check_pattern(A, op, previous)
     x0 = zero_initial_guess(op)
     residual!(b, op, x0)
@@ -55,7 +60,8 @@ _contribution(c) = c
 _contribution(c::Number) = iszero(c) ? error("HyperFEM: a linear form without integrals (got $c) cannot be assembled by the kernel backend") :
     error("HyperFEM: a linear form must return integrals (got $c)")
 
-_kernel_operator(op, r, j, U, V) = op isa KernelOperator ? update(op, r, j) : KernelOperator(r, j, U, V)
+_kernel_operator(b, op, r, j, U, V) =
+    op isa KernelOperator ? update(op, r, j) : KernelOperator(r, j, U, V; _options(b)...)
 
 function _linear_assemble!(K, b, op, x0)
     jacobian!(K, op, x0)
@@ -76,19 +82,40 @@ function _check_pattern(K, op::KernelOperator, previous)
 end
 _check_pattern(::MatrixFreeJacobian, ::KernelOperator, previous) = nothing   # the operator is prepared, not assembled
 
-function HyperFEM.ComputationalModels.linear_system(::CompiledBackend, bf, lf, U, V, assem)
-    op = KernelOperator(_linear_res(bf, lf), _linear_jac(bf), U, V)
+function HyperFEM.ComputationalModels.linear_system(bk::CompiledBackend, bf, lf, U, V, assem)
+    op = KernelOperator(_linear_res(bf, lf), _linear_jac(bf), U, V; _options(bk)...)
     x0 = zero_initial_guess(op)
     K, b = allocate_jacobian(op, x0), allocate_residual(op, x0)
     _linear_assemble!(K, lf === nothing ? nothing : b, op, x0)
     K, b, op
 end
 
-function HyperFEM.ComputationalModels.linear_system!(::CompiledBackend, K, b, bf, lf, U, V, assem, previous)
-    op = _kernel_operator(previous, _linear_res(bf, lf), _linear_jac(bf), U, V)
+# the operator and the arrays of `linear_system` without assembling (the first `linear_system!` rebinds the forms)
+function HyperFEM.ComputationalModels.allocate_linear_system(bk::CompiledBackend, bf, lf, U, V, assem)
+    op = KernelOperator(_linear_res(bf, lf), _linear_jac(bf), U, V; _options(bk)...)
+    x0 = zero_initial_guess(op)
+    K, b = allocate_jacobian(op, x0), allocate_residual(op, x0)
+    fill!(b, zero(eltype(b)))
+    K, b, op
+end
+
+function HyperFEM.ComputationalModels.linear_system!(bk::CompiledBackend, K, b, bf, lf, U, V, assem, previous)
+    op = _kernel_operator(bk, previous, _linear_res(bf, lf), _linear_jac(bf), U, V)
     _check_pattern(K, op, previous)
     _linear_assemble!(K, lf === nothing ? nothing : b, op, zero_initial_guess(op))
     op
+end
+
+# right-hand side of an L2Projector: the operator is matrix-free (the mass is never assembled) and only its residual
+# is evaluated; the next projections update the form (a new field x) without building new tables
+function HyperFEM.ComputationalModels.projection_rhs!(bk::CompiledBackend, b, lf, jf, W, previous)
+    r = (u, v) -> lf(v)
+    op0, x0 = previous === nothing ? (nothing, nothing) : previous
+    op = op0 isa KernelOperator ? update(op0, r, jf) :
+        KernelOperator(r, jf, W, W; jacobian=:matrixfree, _options(bk)...)
+    x0 === nothing && (x0 = zero_initial_guess(op))
+    residual!(b, op, x0)
+    (op, x0)
 end
 
 function HyperFEM.ComputationalModels.load_vector!(::CompiledBackend, b, lf, U, V, assem, previous)
@@ -133,14 +160,14 @@ end
 _functionals(store::Base.RefValue{Any}) = store[] === nothing ? (store[] = KernelFunctionals(nothing, nothing, Float64[], nothing, NaN, NaN)) : store[]::KernelFunctionals
 _functionals(::Nothing) = KernelFunctionals(nothing, nothing, Float64[], nothing, NaN, NaN)
 
-function HyperFEM.ComputationalModels.energy_function(::CompiledBackend, e, U, store)
+function HyperFEM.ComputationalModels.energy_function(b::CompiledBackend, e, U, store)
     st = _functionals(store)
-    fun = st.energy === nothing ? KernelFunctional(e, U) : update(st.energy, e)
+    fun = st.energy === nothing ? KernelFunctional(e, U; nthreads=b.nthreads) : update(st.energy, e)
     st.energy = fun
     x -> fun(x)
 end
 
-function HyperFEM.ComputationalModels.injectivity_function(::CompiledBackend, inj, U, V, store)
+function HyperFEM.ComputationalModels.injectivity_function(b::CompiledBackend, inj, U, V, store)
     st = _functionals(store)
     dΩ, field = inj
     _field = HyperFEM.ComputationalModels._field
@@ -151,7 +178,7 @@ function HyperFEM.ComputationalModels.injectivity_function(::CompiledBackend, in
             duh = st.dxh
             f(∇u, ∇du) = HyperFEM.Solvers.injectivity_step(∇u, ∇du, β, jmin)
             form(u) = ∫(f ∘ (∇(_field(u, field))', ∇(_field(duh, field))'))dΩ
-            st.injectivity = KernelFunctional(form, U; reduce=:min)
+            st.injectivity = KernelFunctional(form, U; reduce=:min, nthreads=b.nthreads)
             st.β, st.jmin = β, jmin
         end
         copyto!(st.dx, dx)

@@ -89,9 +89,10 @@ function visco_elastic_simulation(; wrap=identity, backend=:lazy, driver=:transi
 
   # the stress of the step from the state of the previous step and the internal variables the residual was
   # evaluated with (the post-processing runs before the update of the internal variables)
+  proj = L2Projector(dΩ; backend)
   function stress!(uh, unh)
     _, ∂Ψu, _ = cons_model()
-    Ph = interpolate_L2_field(∂Ψu ∘ (F∘∇(uh)', F∘∇(unh)', state_vars...), dΩ)
+    Ph = L2_projection(∂Ψu ∘ (F∘∇(uh)', F∘∇(unh)', state_vars...), proj)
     σh11 = VectorValue(1.0, 0.0, 0.0) ⋅ Ph ⋅ VectorValue(1.0, 0.0, 0.0)
     σΓ1 = sum(∫(σh11)dΓ1) / sum(∫(1.0)dΓ1)
     push!(σΓ, σΓ1)

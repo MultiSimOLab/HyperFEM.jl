@@ -80,3 +80,16 @@ end
     @test all(0 .< hist[:compiled].steps .<= 1)
   end
 end
+
+@testset "options of the compiled backend: threads and linear maps" begin
+  p = cf_problem()
+  nls = NewtonRaphson(LUSolver(); maxiter=30, atol=1e-10, rtol=1e-10, verbose=0)
+  ml = StaticNonlinearModel(p.res, p.jac, p.U, p.V, p.bc; nls, energy=p.en)
+  mc = StaticNonlinearModel(p.res, p.jac, p.U, p.V, p.bc; nls, energy=p.en,
+                            backend=CompiledBackend(nthreads=1, linear_maps=false))
+  @test mc.caches.op.nthreads == 1 && !mc.caches.op.linear_maps && mc.caches.functionals[].energy.nthreads == 1
+  xl, _ = solve!(ml; stepping=(nsteps=2, maxbisec=0))
+  xc, _ = solve!(mc; stepping=(nsteps=2, maxbisec=0))
+  @test xc ≈ xl rtol = 1e-10
+  @test_throws ErrorException CompiledBackend(nthreads=0)
+end

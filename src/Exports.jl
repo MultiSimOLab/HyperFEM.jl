@@ -232,6 +232,8 @@ end
 @publish ComputationalModels is_gather
 @publish ComputationalModels interpolate_L2_field
 @publish ComputationalModels L2_projection
+@publish ComputationalModels L2_projection!
+@publish ComputationalModels L2Projector
 @publish ComputationalModels component_LInf
 @publish ComputationalModels update_displacements!
 @publish ComputationalModels update_velocity!
