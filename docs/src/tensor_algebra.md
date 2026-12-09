@@ -87,7 +87,7 @@ keep their order, so a 9×9 matrix and the corresponding fourth-order tensor hol
 - Products of fourth-order tensors are written `⋅²` instead of `*` (Gridap's `*` is an error
   for them): `H ⋅² G`, `W ⋅² H`.
 - `H'ᵏˡⁱʲ` is the major transpose, as the transpose of the 9×9 matrix was.
-- `norm(H)` of high-order tensors is deprecated: use `sqrt(H ⊙ H)`. `isapprox` works on them (Gridap's).
+- `norm(H)` of high-order tensors is not defined: use `sqrt(H ⊙ H)`. `isapprox` works on them (Gridap's).
 - The tangents computed with ForwardDiff are converted with `FourthOrderTensorValue(Tuple(M))` and
   `ThirdOrderTensorValue(Tuple(M))` instead of `TensorValue(M)`.
 - `regularize_hessian` accepts fourth-order tensors.

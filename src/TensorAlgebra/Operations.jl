@@ -104,14 +104,6 @@ var"'ᵏˡⁱʲ"(H::FourthOrderTensorValue{D}) where {D} = permutedims(H, Val((3
 
 
 # =====================
-# Norm
-# =====================
-# Deprecated: type piracy of LinearAlgebra on a Gridap type. Gridap defines the norm for the tensors of order 1 and 2.
-
-@deprecate LinearAlgebra.norm(A::HighOrderTensorValue{S,<:Real}) where {S} sqrt(A ⊙ A) false
-
-
-# =====================
 # Other products
 # =====================
 
