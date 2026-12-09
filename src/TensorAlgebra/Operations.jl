@@ -87,16 +87,6 @@ applying it three times gives the identity.
 """
 var"'ʲᵏⁱ"(W::ThirdOrderTensorValue{D,D,D}) where {D} = permutedims(W, Val((3, 1, 2)))
 
-# Deprecated: type piracy of Base on a Gridap type, kept to warn about `W'`, which Gridap does not reject.
-function Base.transpose(W::ThirdOrderTensorValue{D,D,D}) where {D}
-  Base.depwarn("`transpose(W::ThirdOrderTensorValue)` is deprecated, use `W'ᵏⁱʲ` instead.", :transpose)
-  W'ᵏⁱʲ
-end
-function Base.adjoint(W::ThirdOrderTensorValue{D,D,D,<:Real}) where {D}
-  Base.depwarn("`W'` for a `ThirdOrderTensorValue` is deprecated, use `W'ᵏⁱʲ` instead.", :adjoint)
-  W'ᵏⁱʲ
-end
-
 """
     H'ᵏˡⁱʲ
 
@@ -106,15 +96,11 @@ the transpose of the corresponding D²×D² matrix.
 """
 var"'ᵏˡⁱʲ"(H::FourthOrderTensorValue{D}) where {D} = permutedims(H, Val((3, 4, 1, 2)))
 
-# Deprecated: type piracy of Base on a Gridap type, kept to warn about `H'`, which Gridap does not reject.
-function Base.transpose(H::FourthOrderTensorValue{D}) where {D}
-  Base.depwarn("`transpose(H::FourthOrderTensorValue)` is deprecated, use `H'ᵏˡⁱʲ` instead.", :transpose)
-  H'ᵏˡⁱʲ
-end
-function Base.adjoint(H::FourthOrderTensorValue{D,<:Real}) where {D}
-  Base.depwarn("`H'` for a `FourthOrderTensorValue` is deprecated, use `H'ᵏˡⁱʲ` instead.", :adjoint)
-  H'ᵏˡⁱʲ
-end
+# Deprecated: type piracy of Base on a Gridap type, kept to warn about `W'` and `H'`, which Gridap does not reject.
+@deprecate Base.transpose(W::ThirdOrderTensorValue{D,D,D}) where {D} W'ᵏⁱʲ false
+@deprecate Base.adjoint(W::ThirdOrderTensorValue{D,D,D,<:Real}) where {D} W'ᵏⁱʲ false
+@deprecate Base.transpose(H::FourthOrderTensorValue{D}) where {D} H'ᵏˡⁱʲ false
+@deprecate Base.adjoint(H::FourthOrderTensorValue{D,<:Real}) where {D} H'ᵏˡⁱʲ false
 
 
 # =====================
