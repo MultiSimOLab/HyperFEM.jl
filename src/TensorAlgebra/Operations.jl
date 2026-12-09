@@ -106,9 +106,9 @@ var"'ᵏˡⁱʲ"(H::FourthOrderTensorValue{D}) where {D} = permutedims(H, Val((3
 # =====================
 # Norm
 # =====================
-# Gridap defines the (Frobenius) norm for the tensors of order 1 and 2 only. It is also used by `isapprox`.
+# Deprecated: type piracy of LinearAlgebra on a Gridap type. Gridap defines the norm for the tensors of order 1 and 2.
 
-LinearAlgebra.norm(A::HighOrderTensorValue{S,<:Real}) where {S} = sqrt(sum(abs2, Tuple(A)))
+@deprecate LinearAlgebra.norm(A::HighOrderTensorValue{S,<:Real}) where {S} sqrt(A ⊙ A) false
 
 
 # =====================

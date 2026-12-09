@@ -50,7 +50,7 @@ type-stable and allocates.
 alias of Gridap's `double_contraction`. `⊙` requires tensors of the same order: between tensors of
 different orders, use `⋅` or `⋅²`.
 The cross product `×` of 3D tensors and `inv` of fourth-order tensors (the inverse with respect to `⋅²`) are also
-Gridap's. HyperFEM adds the transposes of high-order tensors, their norm and `×ᵢ⁴`.
+Gridap's. HyperFEM adds the transposes of high-order tensors and `×ᵢ⁴`.
 
 The middle dot `·` (U+00B7) is the same operator as `⋅` (U+22C5): Julia normalizes it when parsing,
 so `A · B` and `H ·² G` are `A ⋅ B` and `H ⋅² G`.
@@ -87,7 +87,7 @@ keep their order, so a 9×9 matrix and the corresponding fourth-order tensor hol
 - Products of fourth-order tensors are written `⋅²` instead of `*` (Gridap's `*` is an error
   for them): `H ⋅² G`, `W ⋅² H`.
 - `H'ᵏˡⁱʲ` is the major transpose, as the transpose of the 9×9 matrix was.
-- `norm(H)` (Frobenius) is defined for high-order tensors, so `isapprox` works on them.
+- `norm(H)` of high-order tensors is deprecated: use `sqrt(H ⊙ H)`. `isapprox` works on them (Gridap's).
 - The tangents computed with ForwardDiff are converted with `FourthOrderTensorValue(Tuple(M))` and
   `ThirdOrderTensorValue(Tuple(M))` instead of `TensorValue(M)`.
 - `regularize_hessian` accepts fourth-order tensors.
