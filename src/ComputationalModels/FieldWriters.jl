@@ -287,7 +287,7 @@ function plan_field(w, f::Gridap.CellData.OperationCellField, allow_outside=fals
 end
 
 const _STATE = "FieldWriter: a CellState holds values at integration points: project it to an FE space first " *
-               "(L2_projection or interpolate_L2_field)"
+               "(L2Projector, L2_projection or interpolate_L2_field)"
 field_key(::Gridap.CellData.CellState) = throw(ArgumentError(_STATE))
 plan_field(w, ::Gridap.CellData.CellState, allow_outside=false) = throw(ArgumentError(_STATE))
 

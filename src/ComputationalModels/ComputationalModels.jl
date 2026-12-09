@@ -39,7 +39,6 @@ export get_time_derivative
 export central_difference
 export get_Neumann_dΓ
 export NothingBC
-export NothingTC
 export MultiFieldBC
 export residual_Neumann
 export NeumannConditions
@@ -55,7 +54,6 @@ include("FESpaces.jl")
 export TrialFESpace
 export TrialFESpace!
 export TestFESpace
-export TestFESpace!
 export level_spaces
 include("MeshHierarchy.jl")
 export MeshHierarchy
@@ -137,6 +135,9 @@ export FieldWriter
 export write_fields
 public FieldNode, plan_field, field_key, node_values!, field_cells, NotFast
 
+include("L2Projectors.jl")
+export L2Projector
+export L2_projection!
 include("PostProcessors.jl")
 export PostProcessor
 export vtk_save

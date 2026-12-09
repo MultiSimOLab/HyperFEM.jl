@@ -16,24 +16,26 @@ abstract type AbstractBackend end
 struct LazyBackend <: AbstractBackend end
 
 """
-    CompiledBackend(; jacobian = :assembled)
+    CompiledBackend(; jacobian = :assembled, nthreads = Threads.nthreads(), linear_maps = true)
 
-The weak forms compiled into fused, threaded kernels by HyperFEMKernels (`KernelOperator`);
-`backend = :compiled`. Its methods are provided by the extension HyperFEMKernelsExt
-(`using HyperFEMKernels`); without it every use fails with a clear error.
+The weak forms compiled into fused, threaded kernels by HyperFEMKernels (`KernelOperator`); `backend = :compiled`.
+Needs `using HyperFEMKernels` (extension HyperFEMKernelsExt); without it every use fails with a clear error.
 
-`jacobian = :matrixfree` makes the nonlinear drivers hand the Newton a matrix-free tangent
-(`HyperFEMKernels.MatrixFreeJacobian`: the tangent is applied without being assembled) that only
-a solver of the operator accepts (`HyperFEMKernels.MatrixFreeSolver`); the linear drivers and the
-Dirichlet projection keep assembling. The sparsity pattern is then built only if a preconditioner
-assembles (`LaggedAssembled`).
+- `jacobian = :matrixfree`: the nonlinear drivers hand the Newton a matrix-free tangent that only a solver of the
+  operator accepts (`HyperFEMKernels.MatrixFreeSolver`); linear drivers and the Dirichlet projection keep assembling.
+- `nthreads`: threads of the assembly.
+- `linear_maps = false`: dual numbers everywhere instead of the linear-map shortcut (to locate a difference
+  with `:lazy`).
 """
 struct CompiledBackend <: AbstractBackend
   jacobian::Symbol
-  function CompiledBackend(; jacobian::Symbol=:assembled)
+  nthreads::Int
+  linear_maps::Bool
+  function CompiledBackend(; jacobian::Symbol=:assembled, nthreads::Int=Threads.nthreads(), linear_maps::Bool=true)
     jacobian in (:assembled, :matrixfree) ||
       error("HyperFEM: CompiledBackend: jacobian must be :assembled or :matrixfree (got :$jacobian)")
-    new(jacobian)
+    nthreads >= 1 || error("HyperFEM: CompiledBackend: nthreads must be at least 1 (got $nthreads)")
+    new(jacobian, nthreads, linear_maps)
   end
 end
 

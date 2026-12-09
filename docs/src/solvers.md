@@ -94,6 +94,10 @@ faster than `PETScSolver(U)` with exact linear solves. The pure-Julia counterpar
 `using AlgebraicMultigrid`) runs the same block preconditioners without PETSc and is what the test suite
 uses. Assembly can be delegated to compiled, threaded kernels with `backend=:compiled` in the drivers
 (`using HyperFEMKernels`); with an iterative solver this is what makes the assembly negligible.
+`CompiledBackend(nthreads = 4)` limits the threads of the assembly and of the energy and injectivity functionals (the
+update of internal variables keeps all threads), for instance to leave threads to the linear solver.
+`linear_maps = false` takes dual numbers everywhere: if a run differs from `backend = :lazy`, repeating it with that
+option tells whether the linear-map shortcut is the cause.
 
 With `backend = CompiledBackend(jacobian = :matrixfree)` the nonlinear drivers never assemble the tangent
 for the Krylov solver: HyperFEMKernels applies it matrix-free and `MatrixFreeSolver` (GMRES, FGMRES or CG
