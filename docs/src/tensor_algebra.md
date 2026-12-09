@@ -118,8 +118,8 @@ moved to `PhysicalModels` (`Kinematics.jl`) and are no longer exported; `Tensori
 The cross products of tensors (Bonet et al. 2015, Appendix) are Gridap's (≥ 0.20.12), `×ᵢ⁴(A)[i,j,k,l] = εᵢₖₘ εⱼₗₙ Aₘₙ`,
 `A × B = ×ᵢ⁴(A) ⋅² B`, `H × A = H ⋅² ×ᵢ⁴(A)`, `A × H = ×ᵢ⁴(A) ⋅² H` and `W × A = W ⋅² ×ᵢ⁴(A)`. They differ from the
 former code in the last bit (summation order). The methods `cross(::SMatrix, ::SMatrix)` and `outer(::SVector, ::SVector)`
-are removed (type piracy of `LinearAlgebra` and `StaticArrays`), as are `transpose(H)` and `H'` for third- and
-fourth-order tensors: use `W'ᵏⁱʲ` and `H'ᵏˡⁱʲ`.
+are removed (type piracy of `LinearAlgebra` and `StaticArrays`). `transpose(H)` and `H'` of third- and fourth-order
+tensors are deprecated, use `W'ᵏⁱʲ` and `H'ᵏˡⁱʲ`.
 
 ### Renamed or removed constants
 
