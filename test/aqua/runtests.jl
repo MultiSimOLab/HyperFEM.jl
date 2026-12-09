@@ -42,7 +42,7 @@ const known_piracies = Dict(
     ambiguities=(exclude=[
       HyperFEM.ComputationalModels.PointLocation,
       HyperFEM.ComputationalModels.PostProcessor,
-      HyperFEM.ComputationalModels.∂t]),
+      HyperFEM.ComputationalModels.∂t],),
     piracies=false,
   )
   @testset "Piracy: $m" for m in submodules(HyperFEM)
