@@ -135,6 +135,8 @@ export get_test_space
 include("FieldWriters.jl")
 export FieldWriter
 export write_fields
+export complex_fields
+export level_db
 public FieldNode, plan_field, field_key, node_values!, field_cells, NotFast
 
 include("L2Projectors.jl")

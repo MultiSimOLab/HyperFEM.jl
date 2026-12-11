@@ -199,6 +199,8 @@ end
 @publish ComputationalModels  dirichlet_preconditioning!
 @publish ComputationalModels  FieldWriter
 @publish ComputationalModels  write_fields
+@publish ComputationalModels  complex_fields
+@publish ComputationalModels  level_db
 @publish ComputationalModels  PostProcessor
 @publish ComputationalModels  vtk_save
 @publish ComputationalModels  get_pvd

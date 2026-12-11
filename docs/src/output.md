@@ -57,6 +57,21 @@ with a warning the first time: correct for continuous fields, an average of the 
 discontinuous ones. To write it exactly, project it first; internal variables (`CellState`, `KernelState`) must be
 projected too.
 
+## Complex-valued fields
+
+The solutions of harmonic problems live on complex-valued spaces. A complex field is written by parts, which keep
+the fast path:
+
+```julia
+write_fields(w, ω, complex_fields("p", ph)..., "SPL" => level_db(ph, 1e-6), complex_fields("u", uh)...)
+```
+
+`complex_fields(name, f)` gives `name_re`, `name_im`, `name_abs` (the modulus; the norm for vectors and tensors)
+and, for scalars, `name_phase` (radians); `level_db(f, reference)` is the level in decibels of the peak amplitudes
+`f` relative to the root-mean-square value `reference` (20 µPa in air, 1 µPa in water), `-Inf` where `f` vanishes.
+The amplitudes are peak values and the phase follows the time convention ``e^{+i\omega t}`` of the harmonic
+problems. A complex field written as it is throws an error that names `complex_fields`.
+
 ## Projecting fields
 
 `L2Projector(dΩ; order=1, mass=:lumped, backend=:lazy)` projects a field known at the integration points of `dΩ`
