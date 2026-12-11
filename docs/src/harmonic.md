@@ -43,8 +43,8 @@ for ω in range(2π, 8π; length=50)       # the mesh resolves the shortest wave
 end
 ```
 
-`FieldWriter` and `write_step` do not write complex-valued fields yet; until they do, write the parts with Gridap:
-`writevtk(Ω, "p"; cellfields=["p_re" => real(uh), "p_im" => imag(uh), "p_abs" => abs ∘ uh])`.
+A complex field is written by parts: `write_fields(w, ω, complex_fields("p", uh)..., "SPL" => level_db(uh, 1e-6))`
+(see [Complex-valued fields](@ref)).
 
 A separable condition writes its dependence on the frequency as the load: `BoundaryCondition("inlet", p₀,
 ω -> exp(-im * ω * t₀))`.
