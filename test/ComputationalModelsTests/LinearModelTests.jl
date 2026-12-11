@@ -196,3 +196,25 @@ end
     end
   end
 end
+
+@testset "sweep! of a HarmonicModel: one record per frequency, NaN where there is no solution" begin
+  geometry = CartesianDiscreteModel((0, 1, 0, 1), (4, 4))
+  Ω = Triangulation(geometry); dΩ = Measure(Ω, 4)
+  c(ω) = ω^2 * (1.0 - 0.05im) - 0.1im / ω                     # matrix not finite at ω = 0
+  s(ω) = 1 / (ω - 3) + 0im                                     # load not finite at ω = 3
+  bc = BoundaryConditions(BoundaryCondition("boundary", 1.0, ω -> exp(-0.1im * ω)))
+  V = TestFESpace(Ω, ReferenceFE(lagrangian, Float64, 2), bc; conformity=:H1, vector_type=Vector{ComplexF64})
+  U = TrialFESpace(V, bc, 1.0)
+  a(ω) = (u, v) -> ∫(∇(u) ⋅ ∇(v) - c(ω) * (u * v))dΩ
+  l(ω) = v -> ∫(s(ω) * v)dΩ
+  energy(m) = sum(∫(abs2 ∘ get_state(m))dΩ)
+  for backend in LINEAR_TEST_BACKENDS
+    m = HarmonicModel(l, a, U, V, bc; backend)
+    post = PostProcessor(p -> (; e=energy(m)), m)
+    @test_logs (:warn,) (:warn,) sweep!(m, (0.0, 2.0, 3.0, 4.0); post)    # fails at the first frequency too
+    h = get_history(post)
+    ref = HarmonicModel(l, a, U, V, bc; backend)                   # the same frequencies one by one
+    e = [(solve!(ref, ω); energy(ref)) for ω in (2.0, 4.0)]
+    @test h.time == [0.0, 2.0, 3.0, 4.0] && all(isnan, h.e[[1, 3]]) && h.e[[2, 4]] ≈ e
+  end
+end

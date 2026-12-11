@@ -73,6 +73,43 @@ function _solve_harmonic!(c::LinearSystemCache, lf, bf, U, V)
     nothing
 end
 
+"""
+    sweep!(m::HarmonicModel, ωs; post) -> nothing
+
+Solves `m` at each frequency of `ωs`, in order, and calls `post(ω)` after each one (a [`PostProcessor`](@ref): one
+record per frequency, the column `time` holds `ω`). A frequency whose matrix cannot be factorised (a coefficient of the
+bilinear form that is not finite, such as `1/ω` at `ω = 0`) or whose solution is not finite (the same in the load)
+gives free values `NaN`, a warning, and the sweep continues. A singular system that factorises (a resonance without
+damping) is not detected. The files of `post` are closed also when the sweep stops on another error.
+"""
+function sweep!(m::HarmonicModel, ωs; post=_NO_POST)
+    reset!(post)
+    try
+        for ω in ωs
+            failed = false
+            try
+                solve!(m, ω)
+                all(isfinite, m.x) || (failed = _no_solution!(m, ω, "the solution is not finite"))
+            catch e
+                e isa LinearAlgebra.SingularException || rethrow()
+                failed = _no_solution!(m, ω, "the matrix cannot be factorised")
+            end
+            post(ω)
+            failed && fill!(m.x, zero(eltype(m.x)))   # not the initial guess of the next frequency
+        end
+        vtk_save(post)
+    finally
+        _close_writers(post; quiet=true)      # on failure or interruption (no-op after vtk_save)
+    end
+    nothing
+end
+
+function _no_solution!(m::HarmonicModel, ω, reason)
+    fill!(m.x, eltype(m.x)(NaN, NaN))
+    @warn "HarmonicModel: no solution at ω = $ω ($reason); its free values are NaN"
+    true
+end
+
 get_state(m::HarmonicModel) = FEFunction(get_trial_space(m), m.x)
 get_spaces(m::HarmonicModel) = m.spaces
 get_applicators(m::HarmonicModel) = m.applicators
