@@ -167,6 +167,7 @@ end
 @publish ComputationalModels  LinearSystemCache
 @publish ComputationalModels  solve!
 @publish ComputationalModels  TransientModel
+@publish ComputationalModels  HarmonicModel
 @publish ComputationalModels  QuasiStatic
 @publish ComputationalModels  BDF
 @publish ComputationalModels  Theta

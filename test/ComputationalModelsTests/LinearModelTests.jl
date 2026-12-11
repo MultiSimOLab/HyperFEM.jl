@@ -163,3 +163,36 @@ end
     @test sqrt(sum(∫(abs2 ∘ (uh - uref))dΩ)) < 1e-10
   end
 end
+
+@testset "HarmonicModel: frequency sweep of a damped wave, both backends" begin
+  # -Δu - k(ω)²u = s(ω): a complex separable load on one side, the travelling wave exp(-i k(ω) x₁) on another
+  geometry = CartesianDiscreteModel((0, 1, 0, 1), (8, 8))
+  labels = get_face_labeling(geometry)
+  add_tag_from_tags!(labels, "left", [1, 3, 7]); add_tag_from_tags!(labels, "right", [2, 4, 8])
+  Ω = Triangulation(geometry); dΩ = Measure(Ω, 4)
+  k(ω) = ω * (1.0 - 0.05im)
+  s(ω) = 0.1im * ω
+  load(ω) = exp(-0.1im * ω)
+  g(x, ω) = exp(-im * k(ω) * x[1])
+  bc = BoundaryConditions(BoundaryCondition("left", 1.0, load), BoundaryCondition("right", NonSeparable(g)))
+  V = TestFESpace(Ω, ReferenceFE(lagrangian, Float64, 2), bc; conformity=:H1, vector_type=Vector{ComplexF64})
+  U = TrialFESpace(V, bc, 1.0)
+  a(ω) = (u, v) -> ∫(∇(u) ⋅ ∇(v) - k(ω)^2 * (u * v))dΩ
+  l(ω) = v -> ∫(s(ω) * v)dΩ
+  Vg = TestFESpace(geometry, ReferenceFE(lagrangian, Float64, 2); dirichlet_tags=["left", "right"],
+                   vector_type=Vector{ComplexF64})
+  for backend in LINEAR_TEST_BACKENDS
+    backend === :compiled && HyperFEMKernels.reset_counters!()
+    m = HarmonicModel(l, a, U, V, bc; backend)
+    for ω in (4.0, 9, 6.5)   # back to a lower frequency, and an integer one
+      solve!(m, ω)
+      Ug = TrialFESpace(Vg, [x -> load(ω), x -> g(x, ω)])
+      uref = solve(LUSolver(), AffineFEOperator(a(ω), l(ω), Ug, Vg))   # Gridap alone
+      @test sqrt(sum(∫(abs2 ∘ (get_state(m) - uref))dΩ)) < 1e-10
+    end
+    if backend === :compiled   # one operator and one pattern for the whole sweep
+      c = HyperFEMKernels.counters()
+      @test c.update_full == 0 && c.patterns_built == 1
+    end
+  end
+end
