@@ -133,4 +133,34 @@ end
     close(r)
   end
 
+  @testset "Complex-valued fields: parts and level" begin
+    model = CartesianDiscreteModel((0, 1, 0, 1), (3, 2))
+    Ω = Triangulation(model)
+    Vp = FESpace(model, ReferenceFE(lagrangian, Float64, 2); dirichlet_tags="boundary", vector_type=Vector{ComplexF64})
+    ph = FEFunction(TrialFESpace(Vp, x -> 2im), rand(ComplexF64, num_free_dofs(Vp)) .+ 1)
+    Vu = FESpace(model, ReferenceFE(lagrangian, VectorValue{2,Float64}, 1); vector_type=Vector{ComplexF64})
+    uh = FEFunction(Vu, rand(ComplexF64, num_free_dofs(Vu)))
+    Vs = FESpace(model, ReferenceFE(lagrangian, SymTensorValue{2,Float64}, 0); conformity=:L2,
+                 vector_type=Vector{ComplexF64})
+    sh = FEFunction(Vs, rand(ComplexF64, num_free_dofs(Vs)))       # P0: cell data
+    parts = (complex_fields("p", ph)..., complex_fields("u", uh)..., complex_fields("s", sh)...,
+             "L" => level_db(ph, 1e-6))
+    file = joinpath(mktempdir(), "c")
+    w = FieldWriter(Ω, file; format=:vtkhdf)
+    @test all(q -> fast_vs_gridap(w, q.second), parts)                 # fast path, complex dofs and Dirichlet values
+    p, u, s = (collect(node_values!(plan_field(w, f))) for f in (ph, uh, sh))
+    for t in (1.0, 2.0)                                                 # the plans of the second step are reused
+      write_fields(w, t, parts...)
+    end
+    close(w)
+    d = h5open(file * ".vtkhdf") do h
+      Dict(n => read(h["VTKHDF/" * (startswith(n, "s") ? "CellData/" : "PointData/") * n]) for n in first.(parts))
+    end
+    np, nc = length(p), length(s)
+    @test d["p_re"][np+1:end] ≈ real(p) && d["p_im"][np+1:end] ≈ imag(p) && d["p_phase"][np+1:end] ≈ angle.(p)
+    @test d["p_abs"][np+1:end] ≈ abs.(p) && d["L"][np+1:end] ≈ 20 * log10.(abs.(p) / (sqrt(2) * 1e-6))
+    @test d["u_abs"][np+1:end] ≈ [sqrt(sum(abs2, v.data)) for v in u]
+    @test d["s_abs"][nc+1:end] ≈ [sqrt(abs2(t[1, 1]) + 2abs2(t[1, 2]) + abs2(t[2, 2])) for t in s]
+  end
+
 end
