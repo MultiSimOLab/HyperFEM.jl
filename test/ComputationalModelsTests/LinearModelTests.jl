@@ -140,3 +140,26 @@ end
   c = LinearSystemCache(ns, K, b, copy(b), nothing, HyperFEM.Backends.LazyBackend(), nothing)
   @test c.assembled && !c.stale && numerical_setup!(c) === ns
 end
+
+@testset "StaticLinearModel on complex-valued spaces: complex Dirichlet data, both backends" begin
+  # damped plane wave: -Δu - k²u = 0 with u = exp(i k x₁); complex data on one side, a real piecewise one on another
+  geometry = CartesianDiscreteModel((0, 1, 0, 1), (8, 8))
+  labels = get_face_labeling(geometry)
+  add_tag_from_tags!(labels, "left", [1, 3, 7]); add_tag_from_tags!(labels, "right", [2, 4, 8])
+  Ω = Triangulation(geometry); dΩ = Measure(Ω, 4)
+  k = 6.0 - 0.3im
+  g(x) = exp(im * k * x[1])
+  h(x) = x[2] < 0.5 ? 1.0 : 0.0
+  bc = BoundaryConditions(BoundaryCondition("left", g), BoundaryCondition("right", h))
+  V = TestFESpace(Ω, ReferenceFE(lagrangian, Float64, 2), bc; conformity=:H1, vector_type=Vector{ComplexF64})
+  U = TrialFESpace(V, bc, 1.0)
+  a(u, v) = ∫(∇(u) ⋅ ∇(v) - k^2 * (u * v))dΩ
+  l(v) = ∫(0.0 * v)dΩ
+  Vg = TestFESpace(geometry, ReferenceFE(lagrangian, Float64, 2); dirichlet_tags=["left", "right"], vector_type=Vector{ComplexF64})
+  uref = solve(LUSolver(), AffineFEOperator(a, l, TrialFESpace(Vg, [g, h]), Vg))   # Gridap alone
+  for backend in LINEAR_TEST_BACKENDS
+    m = StaticLinearModel(l, a, U, V, bc; backend)
+    uh = FEFunction(U, solve!(m))
+    @test sqrt(sum(∫(abs2 ∘ (uh - uref))dΩ)) < 1e-10
+  end
+end
