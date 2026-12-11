@@ -549,7 +549,7 @@ struct StaticLinearModel{A,B,C,D,E} <: ComputationalModel
         return new{A,B,C,D,E}(lf, bf, spaces, dirbc, caches)
     end
 
-    function (m::StaticLinearModel)(x::AbstractVector{Float64}; Assembly=false)
+    function (m::StaticLinearModel)(x::AbstractVector; Assembly=false)
         U, V = m.spaces
         c = m.caches
         Assembly ? assemble_stiffness!(m, m.bf, U, V, c.assem) : ensure_assembled!(m)
@@ -636,7 +636,7 @@ end
 
 
 
-function solve!(m::StaticLinearModel, b::Vector{Float64}; Assembly=true, post=_NO_POST)
+function solve!(m::StaticLinearModel, b::AbstractVector; Assembly=true, post=_NO_POST)
 
     reset!(post)
     U, V = m.spaces
