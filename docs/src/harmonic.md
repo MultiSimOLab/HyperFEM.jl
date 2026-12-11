@@ -55,6 +55,18 @@ them. A model holds the state of its last frequency (the matrix and the vectors)
 Dirichlet values of that frequency: a sweep split between tasks or processes builds one model, with its own
 spaces, in each of them.
 
+`get_matrix(model)` and `get_vector(model)` are the system of the last frequency, and `solve!(x, model, b)` solves
+it for another right-hand side with the same factorisation: several loads at one frequency (sources, or incident waves
+that enter as loads) cost one factorisation. The right-hand side of another linear form `l2` with the same Dirichlet
+values adds the Dirichlet lift of the model:
+
+```julia
+solve!(model, ω)                                          # linear form l
+lift = get_vector(model) - assemble_vector(l(ω), V)       # zero with homogeneous Dirichlet values
+x2 = solve!(similar(get_free_dof_values(get_state(model))), model, assemble_vector(l2(ω), V) + lift)
+uh2 = FEFunction(U, x2)
+```
+
 ## Materials
 
 A material in a harmonic problem is any function of the frequency that returns its complex coefficients, called

@@ -242,3 +242,23 @@ end
     @test all(d -> d ≈ 1.0e-3 * load(ω) || d ≈ 2.0e-3 * load(ω), get_dirichlet_dof_values(U))   # restored
   end
 end
+
+@testset "HarmonicModel: another load with the factorisation of the last frequency" begin
+  geometry = CartesianDiscreteModel((0, 1, 0, 1), (4, 4))
+  Ω = Triangulation(geometry); dΩ = Measure(Ω, 4)
+  bc = BoundaryConditions(BoundaryCondition("boundary", 1.0, ω -> exp(-0.1im * ω)))
+  V = TestFESpace(Ω, ReferenceFE(lagrangian, Float64, 2), bc; conformity=:H1, vector_type=Vector{ComplexF64})
+  U = TrialFESpace(V, bc, 1.0)
+  a(ω) = (u, v) -> ∫(∇(u) ⋅ ∇(v) - ω^2 * (1.0 - 0.05im) * (u * v))dΩ
+  l1(ω) = v -> ∫(1.0 * v)dΩ
+  l2(ω) = v -> ∫((x -> x[1] * ω) * v)dΩ
+  for backend in LINEAR_TEST_BACKENDS
+    ls = CountingLinearSolver(0, 0)
+    m = HarmonicModel(l1, a, U, V, bc; backend, ls)
+    solve!(m, 3.0)
+    lift = get_vector(m) - assemble_vector(l1(3.0), V)
+    x2 = solve!(similar(m.x), m, assemble_vector(l2(3.0), V) + lift)
+    @test (ls.setups, ls.updates) == (1, 0)                         # one factorisation for both loads
+    @test x2 ≈ solve!(HarmonicModel(l2, a, U, V, bc; backend), 3.0)
+  end
+end

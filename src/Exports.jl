@@ -169,6 +169,8 @@ end
 @publish ComputationalModels  TransientModel
 @publish ComputationalModels  HarmonicModel
 @publish ComputationalModels  sweep!
+@publish ComputationalModels  get_matrix
+@publish ComputationalModels  get_vector
 @publish ComputationalModels  QuasiStatic
 @publish ComputationalModels  BDF
 @publish ComputationalModels  Theta
