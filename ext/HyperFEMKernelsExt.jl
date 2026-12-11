@@ -1,7 +1,7 @@
 module HyperFEMKernelsExt
 
 # Compiled backend (HyperFEMKernels) for HyperFEM's drivers: `StaticNonlinearModel(...; backend = :compiled)` and
-# `StaticLinearModel(...; backend = :compiled)`.
+# `StaticLinearModel(...; backend = :compiled)` (and `HarmonicModel`, through the hooks of the linear drivers).
 # The first load step builds a `KernelOperator` (tables, sparsity pattern, colouring); later
 # steps only re-capture the weak form for the new load factor with `update`.
 

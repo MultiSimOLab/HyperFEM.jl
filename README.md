@@ -114,6 +114,8 @@ x, flag = solve!(comp_model; stepping=(nsteps=5, maxbisec=5), post=post_model)
   and geometric multigrid for large problems.
 - [Staggered models](https://multisimolab.github.io/HyperFEM.jl/dev/staggered/): field-by-field solution and coupling between meshes
   (`Coupling`, `Transfer`).
+- [Harmonic problems](https://multisimolab.github.io/HyperFEM.jl/dev/harmonic/): frequency-domain linear problems on
+  complex-valued spaces, solved one frequency at a time.
 - [Time integration](https://multisimolab.github.io/HyperFEM.jl/dev/transient/), [tensor algebra](https://multisimolab.github.io/HyperFEM.jl/dev/tensor_algebra/)
   and the [API reference](https://multisimolab.github.io/HyperFEM.jl/dev/api/).
 

@@ -79,6 +79,8 @@ include("LoadStepping.jl")
 include("StaggeredModel.jl")
 include("TimeSchemes.jl")
 include("TransientModel.jl")
+include("HarmonicModel.jl")
+export HarmonicModel
 export TransientModel
 export TimeScheme
 export QuasiStatic
