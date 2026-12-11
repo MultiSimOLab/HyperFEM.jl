@@ -11,7 +11,8 @@ using HyperFEM.PhysicalModels: PhysicalModel, initial_state, build_state
 import HyperFEMKernels
 using HyperFEMKernels: KernelOperator, update, KernelState, MatrixFreeJacobian, MatrixFreeSolver, sparsity_pattern
 using HyperFEMKernels: KernelFunctional
-using Gridap.FESpaces: FEFunction
+using Gridap.FESpaces: FEFunction, get_dirichlet_dof_values, num_dirichlet_dofs, UnconstrainedFESpace
+using Gridap.MultiField: MultiFieldFESpace
 using Gridap: ∫, ∇
 using Gridap.Algebra: residual!, jacobian!, zero_initial_guess, SymbolicSetup, NumericalSetup
 using Gridap.Algebra: allocate_residual, allocate_jacobian
@@ -66,9 +67,38 @@ _kernel_operator(b, op, r, j, U, V) =
 function _linear_assemble!(K, b, op, x0)
     jacobian!(K, op, x0)
     if b !== nothing
-        residual!(b, op, x0)
+        dvals = _complex_dirichlet_values(op.U)
+        isempty(dvals) ? residual!(b, op, x0) : _residual_by_parts!(b, op, x0, dvals)
         b .*= -1.0
     end
+end
+
+# Complex Dirichlet values u_D: r(0) evaluates the form at u_D, where `∇(u)'` (adjoint) would conjugate them, while
+# the lift of a bilinear form is linear in u_D (Gridap's `AffineFEOperator`). With r evaluated at real Dirichlet values
+# only, r = r(Re u_D) + i (r(Im u_D) - r(0)). The Dirichlet values of the trial space are restored afterwards.
+function _residual_by_parts!(b, op, x0, dvals)
+    saved = map(copy, dvals)
+    try
+        foreach((d, s) -> d .= real.(s), dvals, saved)
+        residual!(b, op, x0)
+        rre = copy(b)
+        foreach((d, s) -> d .= imag.(s), dvals, saved)
+        residual!(b, op, x0)
+        rim = copy(b)
+        foreach(d -> fill!(d, zero(eltype(d))), dvals)
+        residual!(b, op, x0)
+        @. b = rre + im * (rim - b)
+    finally
+        foreach((d, s) -> copyto!(d, s), dvals, saved)
+    end
+    b
+end
+
+# the Dirichlet values (held by the trial spaces, read by the kernels at every assembly) with an imaginary part
+function _complex_dirichlet_values(U)
+    spaces = U isa MultiFieldFESpace ? U.spaces : (U,)
+    vals = [get_dirichlet_dof_values(s) for s in spaces if !(s isa UnconstrainedFESpace) && num_dirichlet_dofs(s) > 0]
+    filter(d -> eltype(d) <: Complex && any(!iszero ∘ imag, d), vals)
 end
 
 # `K` was allocated from the pattern of a previous operator (or of the model's operator, for the Dirichlet

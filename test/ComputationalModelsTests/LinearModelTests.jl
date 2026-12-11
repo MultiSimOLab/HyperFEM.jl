@@ -218,3 +218,27 @@ end
     @test h.time == [0.0, 2.0, 3.0, 4.0] && all(isnan, h.e[[1, 3]]) && h.e[[2, 4]] ≈ e
   end
 end
+
+@testset "Complex Dirichlet values with a form that takes the adjoint of the trial gradient, both backends" begin
+  # `∇(u)'` conjugates a complex field: the Dirichlet lift must still be linear in the values (as Gridap's)
+  geometry = CartesianDiscreteModel((0, 1, 0, 1), (4, 4))
+  labels = get_face_labeling(geometry); add_tag_from_tags!(labels, "left", [1, 3, 7])
+  Ω = Triangulation(geometry); dΩ = Measure(Ω, 2)
+  load(ω) = exp(-0.1im * ω)
+  bc = BoundaryConditions(BoundaryCondition("left", VectorValue(1.0e-3, 2.0e-3), load))
+  reffe = ReferenceFE(lagrangian, VectorValue{2,Float64}, 1)
+  V = TestFESpace(Ω, reffe, bc; conformity=:H1, vector_type=Vector{ComplexF64})
+  U = TrialFESpace(V, bc, 1.0)
+  a(ω) = (u, v) -> ∫(∇(v)' ⊙ ∇(u)' + (1.0 + 0.1im) * (tr(∇(u)) * tr(∇(v))) - ω^2 * (u ⋅ v))dΩ
+  l(ω) = v -> ∫(VectorValue(0.0, 1.0) ⋅ v)dΩ
+  Vg = TestFESpace(geometry, reffe; dirichlet_tags="left", vector_type=Vector{ComplexF64})
+  ω = 2.0
+  Ug = TrialFESpace(Vg, x -> VectorValue(1.0e-3, 2.0e-3) * load(ω))
+  uref = solve(LUSolver(), AffineFEOperator(a(ω), l(ω), Ug, Vg))   # Gridap alone
+  for backend in LINEAR_TEST_BACKENDS
+    m = HarmonicModel(l, a, U, V, bc; backend)
+    solve!(m, ω)
+    @test sqrt(abs(sum(∫((e -> e ⋅ conj(e)) ∘ (get_state(m) - uref))dΩ))) < 1e-12 * norm(get_free_dof_values(uref))
+    @test all(d -> d ≈ 1.0e-3 * load(ω) || d ≈ 2.0e-3 * load(ω), get_dirichlet_dof_values(U))   # restored
+  end
+end
