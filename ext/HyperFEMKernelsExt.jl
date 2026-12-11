@@ -75,7 +75,7 @@ end
 # projection): `update` keeps it unless fallback terms (assembled by Gridap) changed the pattern, which the
 # setup of the model could not follow.
 function _check_pattern(K, op::KernelOperator, previous)
-    previous isa KernelOperator && op.pattern === previous.pattern && return
+    HyperFEMKernels.same_pattern(op, previous) && return
     A0 = sparsity_pattern(op)
     (size(K) == size(A0) && K.colptr == A0.colptr && K.rowval == A0.rowval) ||
         error("HyperFEM: the sparsity pattern of the kernel operator does not match the matrix it assembles into")
@@ -120,7 +120,7 @@ end
 
 function HyperFEM.ComputationalModels.load_vector!(::CompiledBackend, b, lf, U, V, assem, previous)
     previous isa KernelOperator || error("HyperFEM: load_vector! with the kernel backend needs the operator of linear_system")
-    op = update(previous, _load_res(lf), previous.jac)
+    op = update(previous, _load_res(lf), last(HyperFEMKernels.forms(previous)))
     residual!(b, op, zero_initial_guess(op))
     b .*= -1.0
     op
