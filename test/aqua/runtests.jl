@@ -3,6 +3,7 @@
 using Aqua
 using Gridap
 using HyperFEM
+using LinearAlgebra
 using Test
 
 """
@@ -30,8 +31,11 @@ const known_piracies = Dict(
     Base.:+,                             # WeakForms.jl:   Base.(+)(::Nothing, ::Nothing)   FIXME
   ],
   HyperFEM.TensorAlgebra => [
-    Gridap.TensorValues.HighOrderTensorValue,
-    Gridap.TensorValues.TensorValue,
+    Base.transpose,
+    Base.adjoint,
+    Base.:*,                                    # FIXME: must be deprecated
+    LinearAlgebra.norm,                         # FIXME: must be removed
+    Gridap.TensorValues.HighOrderTensorValue    # FIXME: it comes from the definition of the alias FourthOrderTensorValue
   ]
 )
 

@@ -49,9 +49,8 @@ type-stable and allocates.
 `⊗`, `⋅`, `⋅²` and `⊙` between tensors of the same order are Gridap's. `⋅²` (`\cdot\^2`) is the
 alias of Gridap's `double_contraction`. `⊙` requires tensors of the same order: between tensors of
 different orders, use `⋅` or `⋅²`.
-HyperFEM adds the transposes, the norm of high-order tensors and the cross products. It also redefines, with the
-same results, the operations that are slower in Gridap for 81 components: `+`, `-` and the scaling
-of high-order tensors, and `A ⊗ B` of second-order tensors.
+The cross product `×` of 3D tensors and `inv` of fourth-order tensors (the inverse with respect to `⋅²`) are also
+Gridap's. HyperFEM adds the transposes of high-order tensors and `×ᵢ⁴`.
 
 The middle dot `·` (U+00B7) is the same operator as `⋅` (U+22C5): Julia normalizes it when parsing,
 so `A · B` and `H ·² G` are `A ⋅ B` and `H ⋅² G`.
@@ -88,7 +87,7 @@ keep their order, so a 9×9 matrix and the corresponding fourth-order tensor hol
 - Products of fourth-order tensors are written `⋅²` instead of `*` (Gridap's `*` is an error
   for them): `H ⋅² G`, `W ⋅² H`.
 - `H'ᵏˡⁱʲ` is the major transpose, as the transpose of the 9×9 matrix was.
-- `norm(H)` (Frobenius) is defined for high-order tensors, so `isapprox` works on them.
+- `norm(H)` of high-order tensors is not defined: use `sqrt(H ⊙ H)`. `isapprox` works on them (Gridap's).
 - The tangents computed with ForwardDiff are converted with `FourthOrderTensorValue(Tuple(M))` and
   `ThirdOrderTensorValue(Tuple(M))` instead of `TensorValue(M)`.
 - `regularize_hessian` accepts fourth-order tensors.
@@ -116,11 +115,11 @@ keep their order, so a 9×9 matrix and the corresponding fourth-order tensor hol
 
 `×ᵢ⁴`, `IIsym` and `push_forward_C_to_F` keep their names. `cof`, `logreg`, `∂log∂J` and `∂∂log∂JJ`
 moved to `PhysicalModels` (`Kinematics.jl`) and are no longer exported; `Tensorize` is removed.
-The cross products (Bonet et al. 2015, Appendix) are generated from their definition, `×ᵢ⁴(A)[i,j,k,l] = εᵢₖₘ εⱼₗₙ Aₘₙ`,
-`A × B = ×ᵢ⁴(A) ⋅² B`, `H × A = H ⋅² ×ᵢ⁴(A)`, `A × H = ×ᵢ⁴(A) ⋅² H` and `W × A = W ⋅² ×ᵢ⁴(A)`, with the nonzero terms
-only: bitwise identical to the same contraction in Gridap, 3-10× faster. `A × B` and `A × H` differ from the former
-hand-written code in the last bit (summation order). The methods `cross(::SMatrix, ::SMatrix)` and `outer(::SVector, ::SVector)`
-are removed (type piracy of `LinearAlgebra` and `StaticArrays`).
+The cross products of tensors (Bonet et al. 2015, Appendix) are Gridap's (≥ 0.20.12), `×ᵢ⁴(A)[i,j,k,l] = εᵢₖₘ εⱼₗₙ Aₘₙ`,
+`A × B = ×ᵢ⁴(A) ⋅² B`, `H × A = H ⋅² ×ᵢ⁴(A)`, `A × H = ×ᵢ⁴(A) ⋅² H` and `W × A = W ⋅² ×ᵢ⁴(A)`. They differ from the
+former code in the last bit (summation order). The methods `cross(::SMatrix, ::SMatrix)` and `outer(::SVector, ::SVector)`
+are removed (type piracy of `LinearAlgebra` and `StaticArrays`). `transpose(H)` and `H'` of third- and fourth-order
+tensors are deprecated, use `W'ᵏⁱʲ` and `H'ᵏˡⁱʲ`.
 
 ### Renamed or removed constants
 
