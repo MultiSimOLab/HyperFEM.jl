@@ -82,6 +82,8 @@ include("TransientModel.jl")
 include("HarmonicModel.jl")
 export HarmonicModel
 export sweep!
+export get_matrix
+export get_vector
 export TransientModel
 export TimeScheme
 export QuasiStatic

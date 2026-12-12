@@ -110,6 +110,41 @@ function _no_solution!(m::HarmonicModel, ω, reason)
     true
 end
 
+"""
+    get_matrix(m::HarmonicModel)
+
+Matrix of the last frequency assembled by `solve!` or `sweep!` (also one that could not be solved), shared with the
+model: the next frequency overwrites it.
+"""
+Algebra.get_matrix(m::HarmonicModel) = _system(m).K
+
+"""
+    get_vector(m::HarmonicModel)
+
+Right-hand side of the last frequency assembled by `solve!` or `sweep!`: the vector of the linear form plus the
+Dirichlet lift (`-K_fD u_D`, from the Dirichlet values of that frequency), shared with the model.
+"""
+Algebra.get_vector(m::HarmonicModel) = _system(m).b
+
+"""
+    solve!(x, m::HarmonicModel, b) -> x
+
+Solves the system of the last frequency for another right-hand side `b` (free values), reusing its factorisation:
+several loads at one frequency. `b` is the whole right-hand side: `assemble_vector(l2(ω), V)` holds no Dirichlet
+lift, so with non-zero Dirichlet values add the lift of the model, `get_vector(m) - assemble_vector(lf(ω), V)`. `x`
+pairs with the Dirichlet values of the trial space (`FEFunction(U, x)`).
+"""
+function solve!(x::AbstractVector, m::HarmonicModel, b::AbstractVector)
+    c = _system(m)
+    Algebra.solve!(x, numerical_setup!(c), x === b ? copy(b) : b)
+    return x
+end
+
+function _system(m::HarmonicModel)
+    m.caches[] === nothing && error("HyperFEM: the HarmonicModel has no system yet: solve it at a frequency first")
+    m.caches[]
+end
+
 get_state(m::HarmonicModel) = FEFunction(get_trial_space(m), m.x)
 get_spaces(m::HarmonicModel) = m.spaces
 get_applicators(m::HarmonicModel) = m.applicators
