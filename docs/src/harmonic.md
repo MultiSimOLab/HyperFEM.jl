@@ -80,6 +80,16 @@ a(ω) = (u, v) -> (p = rubber(ω); ∫(p.λ * (tr(ε(u)) * tr(ε(v))) + 2p.μ * 
 With the convention ``e^{+i\omega t}`` a dissipative modulus has a non-negative imaginary part. The function returns
 complex numbers at every frequency (see [Cost](@ref)).
 
+The hyperelastic models of HyperFEM give the small vibration about a deformed state `u0` (the solution of a static
+problem): the tangent of the model at `u0` with a loss factor, minus the inertia.
+
+```julia
+mat = NeoHookean3D(λ=10.0, μ=1.0, ρ=1.0)
+km = Kinematics(Mechano, Solid)
+η = 0.05
+a(ω) = (u, v) -> (1 + im * η) * jacobian(mat, km, u0, u, v, dΩ) - mass_term(u, v, complex(ω^2 * mat.ρ), dΩ)
+```
+
 ## Frequency sweeps
 
 `sweep!(model, ωs; post)` solves the frequencies `ωs` in order and calls a [`PostProcessor`](@ref) after each one:
