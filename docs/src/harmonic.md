@@ -12,7 +12,8 @@ pattern is fixed at the first frequency: the terms of the forms must not change 
   modulus ``E(1 + i\eta)`` with ``\eta > 0``).
 - The forms are bilinear, not sesquilinear: neither the trial nor the test function is conjugated.
 - Amplitudes are peak values (root-mean-square values are ``|\hat u| / \sqrt 2``).
-- The model does not interpret ``\omega``: the forms and the conditions fix its units (rad/s or Hz).
+- The model does not interpret ``\omega``: the forms and the conditions fix its units. We recommend rad/s, the unit
+  that material properties written as functions of the frequency (relaxation times, resonances) assume.
 
 ## Writing a problem
 
@@ -53,6 +54,36 @@ A separable condition writes its dependence on the frequency as the load: `Bound
 them. A model holds the state of its last frequency (the matrix and the vectors), and its trial space `U` the
 Dirichlet values of that frequency: a sweep split between tasks or processes builds one model, with its own
 spaces, in each of them.
+
+## Materials
+
+A material in a harmonic problem is any function of the frequency that returns its complex coefficients, called
+inside the forms:
+
+```julia
+rubber(ω) = (; λ=2.0e9 * (1 + 0.1im), μ=1.0e6 + im * ω * 50.0, ρ=1100.0 + 0im)   # μ: Kelvin–Voigt
+a(ω) = (u, v) -> (p = rubber(ω); ∫(p.λ * (tr(ε(u)) * tr(ε(v))) + 2p.μ * (ε(u) ⊙ ε(v)) - ω^2 * p.ρ * (u ⋅ v))dΩ)
+```
+
+With the convention ``e^{+i\omega t}`` a dissipative modulus has a non-negative imaginary part. The function returns
+complex numbers at every frequency (see [Cost](@ref)).
+
+## Frequency sweeps
+
+`sweep!(model, ωs; post)` solves the frequencies `ωs` in order and calls a [`PostProcessor`](@ref) after each one:
+its history has one row per frequency, with `ω` in the column `time`.
+
+```julia
+power(uh) = sum(∫(abs2 ∘ uh)dΩ)
+post = PostProcessor(p -> (; e=power(get_state(p))), model)
+sweep!(model, range(2π, 8π; length=50); post)
+get_history(post)             # (; step, time, e)
+```
+
+A frequency whose matrix cannot be factorised or whose solution is not finite (a coefficient such as `1/ω` at
+`ω = 0`) leaves `NaN` in its row, with a warning, and the sweep goes on; a resonance without damping is not detected.
+`when = At(ωs)` writes at the first frequency of the sweep that reaches each listed value, and assumes increasing
+frequencies, as the format `:vtkhdf` does.
 
 ## Cost
 
