@@ -8,11 +8,12 @@ module HyperFEMKernelsExt
 using HyperFEM
 using HyperFEM.Backends: CompiledBackend
 using HyperFEM.PhysicalModels: PhysicalModel, initial_state, build_state
+using HyperFEM.ComputationalModels: load_form
 import HyperFEMKernels
 using HyperFEMKernels: KernelOperator, update, KernelState, MatrixFreeJacobian, MatrixFreeSolver, sparsity_pattern
 using HyperFEMKernels: KernelFunctional, AffineKernelOperator
 using HyperFEMKernels: allocate_matrix_and_vector, assemble_matrix_and_vector!, assemble_matrix!, assemble_vector!
-using Gridap.FESpaces: FEFunction, get_fe_basis
+using Gridap.FESpaces: FEFunction
 using Gridap: ∫, ∇
 using Gridap.Algebra: residual!, jacobian!, zero_initial_guess, SymbolicSetup, NumericalSetup
 
@@ -47,17 +48,8 @@ end
 # Linear problems (`StaticLinearModel`, `HarmonicModel`, the mass matrices of `TransientModel`): an
 # `AffineKernelOperator`, which assembles K of bf(du, v) and b = lf - K_fD u_D (the Dirichlet lift, linear in the
 # Dirichlet values of U read at every assembly) in one pass. Re-assembly re-captures the forms with `update` (same
-# tables, pattern and colouring); a new load alone keeps the bilinear form (`update(op, lf)`).
-
-# the load of an `AffineKernelOperator`: a linear form returning a number (`l(v) = 0.0`, no load, accepted as in
-# Gridap) is `nothing`
-function _load(lf, V)
-    lf === nothing && return nothing
-    c = lf(get_fe_basis(V))
-    c isa Number || return lf
-    iszero(c) || throw(ArgumentError("HyperFEM: a linear form must return integrals or zero (got $c)"))
-    nothing
-end
+# tables, pattern and colouring); a new load alone keeps the bilinear form (`update(op, lf)`). The load is
+# `load_form(lf, V)`, shared with the lazy backend (a linear form returning zero is no load).
 
 # `K` was allocated from the pattern of a previous operator (or of the model's operator, for the Dirichlet
 # projection): `update` keeps it unless fallback terms (assembled by Gridap) changed the pattern, which the
@@ -82,15 +74,15 @@ end
 
 # the operator and the arrays of `linear_system` without assembling (zeroed `b`)
 function HyperFEM.ComputationalModels.allocate_linear_system(bk::CompiledBackend, bf, lf, U, V, assem)
-    op = AffineKernelOperator(bf, _load(lf, V), U, V; _options(bk)...)
+    op = AffineKernelOperator(bf, load_form(lf, V), U, V; _options(bk)...)
     K, b = allocate_matrix_and_vector(op)
     fill!(b, zero(eltype(b)))
     K, b, op
 end
 
 function HyperFEM.ComputationalModels.linear_system!(bk::CompiledBackend, K, b, bf, lf, U, V, assem, previous)
-    op = previous isa AffineKernelOperator ? update(previous, bf, _load(lf, V)) :
-        AffineKernelOperator(bf, _load(lf, V), U, V; _options(bk)...)
+    op = previous isa AffineKernelOperator ? update(previous, bf, load_form(lf, V)) :
+        AffineKernelOperator(bf, load_form(lf, V), U, V; _options(bk)...)
     _check_pattern(K, op, previous)
     _assemble!(K, b, op, lf)
     op
@@ -105,8 +97,9 @@ function HyperFEM.ComputationalModels.projection_rhs!(bk::CompiledBackend, b, lf
 end
 
 function HyperFEM.ComputationalModels.load_vector!(::CompiledBackend, b, lf, U, V, assem, previous)
-    previous isa AffineKernelOperator || error("HyperFEM: load_vector! with the kernel backend needs the operator of linear_system")
-    op = update(previous, _load(lf, V))
+    previous isa AffineKernelOperator ||
+        throw(ArgumentError("HyperFEM: load_vector! with the compiled backend needs the operator of linear_system"))
+    op = update(previous, load_form(lf, V))
     assemble_vector!(b, op)
     op
 end

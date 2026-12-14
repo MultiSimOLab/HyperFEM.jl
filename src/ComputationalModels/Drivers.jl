@@ -429,6 +429,22 @@ end
 #*******************************************************************************
 
 """
+    load_form(lf, V) -> lf or nothing
+
+The load of the linear drivers (both backends): `nothing` without a linear form or when `lf` returns zero
+(`l(v) = 0.0`, no load: the vector is the Dirichlet lift alone), `lf` when it returns integrals; a nonzero number
+is an `ArgumentError`, never ignored.
+"""
+function load_form(lf, V)
+    lf === nothing && return nothing
+    c = lf(get_fe_basis(V))
+    c isa Number || return lf
+    iszero(c) || throw(ArgumentError("HyperFEM: a linear form must return integrals or zero (got $c)"))
+    nothing
+end
+_no_load(v) = DomainContribution()
+
+"""
     linear_system(backend, bf, lf, U, V, assem) -> (K, b, op)
 
 Matrix `K` of the bilinear form `bf` and vector `b` of the linear form `lf`, with the Dirichlet lift of
@@ -444,7 +460,7 @@ function linear_system(::LazyBackend, bf, lf, U, V, assem)
         b = allocate_in_range(K)
         fill!(b, zero(eltype(b)))
     else
-        op = AffineFEOperator(bf, lf, U, V, assem)
+        op = AffineFEOperator(bf, something(load_form(lf, V), _no_load), U, V, assem)
         K, b = get_matrix(op), get_vector(op)
     end
     K, b, nothing
@@ -464,7 +480,8 @@ function allocate_linear_system(::LazyBackend, bf, lf, U, V, assem)
         K = allocate_matrix(assem, collect_cell_matrix(U, V, bf(u, v)))
         b = allocate_in_range(K)
     else
-        K, b = allocate_matrix_and_vector(assem, collect_cell_matrix_and_vector(U, V, bf(u, v), lf(v), zero(U)))
+        l = something(load_form(lf, V), _no_load)
+        K, b = allocate_matrix_and_vector(assem, collect_cell_matrix_and_vector(U, V, bf(u, v), l(v), zero(U)))
     end
     fill!(b, zero(eltype(b)))
     K, b, nothing
@@ -483,7 +500,8 @@ function linear_system!(::LazyBackend, K, b, bf, lf, U, V, assem, op)
     else
         u = get_trial_fe_basis(U)
         v = get_fe_basis(V)
-        data = collect_cell_matrix_and_vector(U, V, bf(u, v), lf(v), zero(U))
+        l = something(load_form(lf, V), _no_load)
+        data = collect_cell_matrix_and_vector(U, V, bf(u, v), l(v), zero(U))
         assemble_matrix_and_vector!(K, b, assem, data)
     end
     nothing
@@ -498,7 +516,8 @@ the right-hand sides of a [`StaticLinearModel`](@ref) with several linear forms.
 to hand back in the next call.
 """
 function load_vector!(::LazyBackend, b, lf, U, V, assem, op)
-    assemble_vector!(lf, b, assem, V)
+    l = load_form(lf, V)
+    l === nothing ? fill!(b, zero(eltype(b))) : assemble_vector!(l, b, assem, V)
     nothing
 end
 load_vector!(b::AbstractBackend, args...) = Backends.not_available(b, "the linear drivers")
