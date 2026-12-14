@@ -158,8 +158,7 @@ _ints(d::MultiValue) = d.data
 
 function _project!(vals, P::L2Projector, c::_L2Cache, x)
   lf = v -> ∫(v ⊙ (_flat ∘ x))P.dΩ
-  jf = (u, du, v) -> ∫(du ⊙ v)P.dΩ
-  c.rhs[] = projection_rhs!(P.backend, c.b, lf, jf, c.W, c.rhs[])
+  c.rhs[] = projection_rhs!(P.backend, c.b, lf, c.W, c.rhs[])
   X = c.X
   for g in eachindex(c.b)
     X[c.nodeW[g], c.compW[g]] = c.b[g]
@@ -177,13 +176,12 @@ function _project!(vals, P::L2Projector, c::_L2Cache, x)
 end
 
 """
-    projection_rhs!(backend, b, lf, jf, W, previous) -> cache
+    projection_rhs!(backend, b, lf, W, previous) -> cache
 
-Right-hand side `b = lf(v)` of an [`L2Projector`](@ref) over the test space `W`; `jf` is its mass form (the compiled
-backend needs it to build its operator, which it never assembles). `previous` is the cache returned by the previous
-call (or `nothing`).
+Right-hand side `b = lf(v)` of an [`L2Projector`](@ref) over the test space `W`. `previous` is the cache returned by
+the previous call (or `nothing`).
 """
-function projection_rhs!(::LazyBackend, b, lf, jf, W, previous)
+function projection_rhs!(::LazyBackend, b, lf, W, previous)
   assem = previous === nothing ? SparseMatrixAssembler(W, W) : previous
   assemble_vector!(lf, b, assem, W)
   assem

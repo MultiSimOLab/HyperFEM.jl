@@ -243,6 +243,17 @@ end
   end
 end
 
+@testset "A linear form returning zero is no load (Dirichlet lift only), a nonzero number an error, both backends" begin
+  p = linear_test_problem()
+  l0(v) = 0.0
+  xref = get_free_dof_values(solve(LUSolver(), AffineFEOperator(p.a, v -> ∫(0.0 * v)p.dΩ, p.U, p.V)))
+  for backend in LINEAR_TEST_BACKENDS
+    @test solve!(StaticLinearModel(l0, p.a, p.U, p.V, p.bc; backend)) ≈ xref
+  end
+  :compiled in LINEAR_TEST_BACKENDS &&
+    @test_throws ArgumentError StaticLinearModel(v -> 1.0, p.a, p.U, p.V, p.bc; backend=:compiled)
+end
+
 @testset "HarmonicModel: another load with the factorisation of the last frequency" begin
   geometry = CartesianDiscreteModel((0, 1, 0, 1), (4, 4))
   Ω = Triangulation(geometry); dΩ = Measure(Ω, 4)

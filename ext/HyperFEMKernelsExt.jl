@@ -2,20 +2,19 @@ module HyperFEMKernelsExt
 
 # Compiled backend (HyperFEMKernels) for HyperFEM's drivers: `StaticNonlinearModel(...; backend = :compiled)` and
 # `StaticLinearModel(...; backend = :compiled)` (and `HarmonicModel`, through the hooks of the linear drivers).
-# The first load step builds a `KernelOperator` (tables, sparsity pattern, colouring); later
-# steps only re-capture the weak form for the new load factor with `update`.
+# The first load step builds a `KernelOperator` (an `AffineKernelOperator` for the linear drivers: tables, sparsity
+# pattern, colouring); later steps only re-capture the weak form for the new load factor with `update`.
 
 using HyperFEM
 using HyperFEM.Backends: CompiledBackend
 using HyperFEM.PhysicalModels: PhysicalModel, initial_state, build_state
 import HyperFEMKernels
 using HyperFEMKernels: KernelOperator, update, KernelState, MatrixFreeJacobian, MatrixFreeSolver, sparsity_pattern
-using HyperFEMKernels: KernelFunctional
-using Gridap.FESpaces: FEFunction, get_dirichlet_dof_values, num_dirichlet_dofs, UnconstrainedFESpace
-using Gridap.MultiField: MultiFieldFESpace
+using HyperFEMKernels: KernelFunctional, AffineKernelOperator
+using HyperFEMKernels: allocate_matrix_and_vector, assemble_matrix_and_vector!, assemble_matrix!, assemble_vector!
+using Gridap.FESpaces: FEFunction, get_fe_basis
 using Gridap: ∫, ∇
 using Gridap.Algebra: residual!, jacobian!, zero_initial_guess, SymbolicSetup, NumericalSetup
-using Gridap.Algebra: allocate_residual, allocate_jacobian
 
 # options of the backend for a new operator (`jacobian` only where the Newton may use the matrix-free tangent)
 _options(b::CompiledBackend) = (nthreads=b.nthreads, linear_maps=b.linear_maps)
@@ -45,66 +44,25 @@ function HyperFEM.ComputationalModels.dirichlet_projection!(bk::CompiledBackend,
     op
 end
 
-# Linear problems (`StaticLinearModel(...; backend = :compiled)`): the affine problem K x = b of
-# bf(u, v) = lf(v) is the operator r(u, v) = bf(u, v) - lf(v), j(u, du, v) = bf(du, v) at u = 0, so
-# K = j and b = -r(0); r(0) carries the Dirichlet lift (the FE function of u = 0 holds the Dirichlet
-# values of U, read by the kernels at every assembly). Re-assembly re-captures the forms with
-# `update` (same tables, pattern and colouring), as the nonlinear driver does per load step. A
-# linear form returning a number (`l(v) = 0.0`, no load) is accepted as in Gridap.
-_linear_res(bf, lf) = (u, v) -> _minus(bf(u, v), lf(v))
-_linear_res(bf, ::Nothing) = bf
-_linear_jac(bf) = (u, du, v) -> bf(du, v)
-_load_res(lf) = (u, v) -> -1.0 * _contribution(lf(v))
-_minus(a, b) = a - b
-_minus(a, b::Number) = iszero(b) ? a : error("HyperFEM: a linear form must return integrals (got $b)")
-_contribution(c) = c
-_contribution(c::Number) = iszero(c) ? error("HyperFEM: a linear form without integrals (got $c) cannot be assembled by the kernel backend") :
-    error("HyperFEM: a linear form must return integrals (got $c)")
+# Linear problems (`StaticLinearModel`, `HarmonicModel`, the mass matrices of `TransientModel`): an
+# `AffineKernelOperator`, which assembles K of bf(du, v) and b = lf - K_fD u_D (the Dirichlet lift, linear in the
+# Dirichlet values of U read at every assembly) in one pass. Re-assembly re-captures the forms with `update` (same
+# tables, pattern and colouring); a new load alone keeps the bilinear form (`update(op, lf)`).
 
-_kernel_operator(b, op, r, j, U, V) =
-    op isa KernelOperator ? update(op, r, j) : KernelOperator(r, j, U, V; _options(b)...)
-
-function _linear_assemble!(K, b, op, x0)
-    jacobian!(K, op, x0)
-    if b !== nothing
-        dvals = _complex_dirichlet_values(op.U)
-        isempty(dvals) ? residual!(b, op, x0) : _residual_by_parts!(b, op, x0, dvals)
-        b .*= -1.0
-    end
-end
-
-# Complex Dirichlet values u_D: r(0) evaluates the form at u_D, where `∇(u)'` (adjoint) would conjugate them, while
-# the lift of a bilinear form is linear in u_D (Gridap's `AffineFEOperator`). With r evaluated at real Dirichlet values
-# only, r = r(Re u_D) + i (r(Im u_D) - r(0)). The Dirichlet values of the trial space are restored afterwards.
-function _residual_by_parts!(b, op, x0, dvals)
-    saved = map(copy, dvals)
-    try
-        foreach((d, s) -> d .= real.(s), dvals, saved)
-        residual!(b, op, x0)
-        rre = copy(b)
-        foreach((d, s) -> d .= imag.(s), dvals, saved)
-        residual!(b, op, x0)
-        rim = copy(b)
-        foreach(d -> fill!(d, zero(eltype(d))), dvals)
-        residual!(b, op, x0)
-        @. b = rre + im * (rim - b)
-    finally
-        foreach((d, s) -> copyto!(d, s), dvals, saved)
-    end
-    b
-end
-
-# the Dirichlet values (held by the trial spaces, read by the kernels at every assembly) with an imaginary part
-function _complex_dirichlet_values(U)
-    spaces = U isa MultiFieldFESpace ? U.spaces : (U,)
-    vals = [get_dirichlet_dof_values(s) for s in spaces if !(s isa UnconstrainedFESpace) && num_dirichlet_dofs(s) > 0]
-    filter(d -> eltype(d) <: Complex && any(!iszero ∘ imag, d), vals)
+# the load of an `AffineKernelOperator`: a linear form returning a number (`l(v) = 0.0`, no load, accepted as in
+# Gridap) is `nothing`
+function _load(lf, V)
+    lf === nothing && return nothing
+    c = lf(get_fe_basis(V))
+    c isa Number || return lf
+    iszero(c) || throw(ArgumentError("HyperFEM: a linear form must return integrals or zero (got $c)"))
+    nothing
 end
 
 # `K` was allocated from the pattern of a previous operator (or of the model's operator, for the Dirichlet
 # projection): `update` keeps it unless fallback terms (assembled by Gridap) changed the pattern, which the
 # setup of the model could not follow.
-function _check_pattern(K, op::KernelOperator, previous)
+function _check_pattern(K, op, previous)
     HyperFEMKernels.same_pattern(op, previous) && return
     A0 = sparsity_pattern(op)
     (size(K) == size(A0) && K.colptr == A0.colptr && K.rowval == A0.rowval) ||
@@ -112,47 +70,44 @@ function _check_pattern(K, op::KernelOperator, previous)
 end
 _check_pattern(::MatrixFreeJacobian, ::KernelOperator, previous) = nothing   # the operator is prepared, not assembled
 
+# K and, with a linear form (even one returning zero: b = -K_fD u_D), b; without one `b` is not touched
+_assemble!(K, b, op, ::Nothing) = assemble_matrix!(K, op)
+_assemble!(K, b, op, lf) = assemble_matrix_and_vector!(K, b, op)
+
 function HyperFEM.ComputationalModels.linear_system(bk::CompiledBackend, bf, lf, U, V, assem)
-    op = KernelOperator(_linear_res(bf, lf), _linear_jac(bf), U, V; _options(bk)...)
-    x0 = zero_initial_guess(op)
-    K, b = allocate_jacobian(op, x0), allocate_residual(op, x0)
-    _linear_assemble!(K, lf === nothing ? nothing : b, op, x0)
+    K, b, op = HyperFEM.ComputationalModels.allocate_linear_system(bk, bf, lf, U, V, assem)
+    _assemble!(K, b, op, lf)
     K, b, op
 end
 
-# the operator and the arrays of `linear_system` without assembling (the first `linear_system!` rebinds the forms)
+# the operator and the arrays of `linear_system` without assembling (zeroed `b`)
 function HyperFEM.ComputationalModels.allocate_linear_system(bk::CompiledBackend, bf, lf, U, V, assem)
-    op = KernelOperator(_linear_res(bf, lf), _linear_jac(bf), U, V; _options(bk)...)
-    x0 = zero_initial_guess(op)
-    K, b = allocate_jacobian(op, x0), allocate_residual(op, x0)
+    op = AffineKernelOperator(bf, _load(lf, V), U, V; _options(bk)...)
+    K, b = allocate_matrix_and_vector(op)
     fill!(b, zero(eltype(b)))
     K, b, op
 end
 
 function HyperFEM.ComputationalModels.linear_system!(bk::CompiledBackend, K, b, bf, lf, U, V, assem, previous)
-    op = _kernel_operator(bk, previous, _linear_res(bf, lf), _linear_jac(bf), U, V)
+    op = previous isa AffineKernelOperator ? update(previous, bf, _load(lf, V)) :
+        AffineKernelOperator(bf, _load(lf, V), U, V; _options(bk)...)
     _check_pattern(K, op, previous)
-    _linear_assemble!(K, lf === nothing ? nothing : b, op, zero_initial_guess(op))
+    _assemble!(K, b, op, lf)
     op
 end
 
-# right-hand side of an L2Projector: the operator is matrix-free (the mass is never assembled) and only its residual
-# is evaluated; the next projections update the form (a new field x) without building new tables
-function HyperFEM.ComputationalModels.projection_rhs!(bk::CompiledBackend, b, lf, jf, W, previous)
-    r = (u, v) -> lf(v)
-    op0, x0 = previous === nothing ? (nothing, nothing) : previous
-    op = op0 isa KernelOperator ? update(op0, r, jf) :
-        KernelOperator(r, jf, W, W; jacobian=:matrixfree, _options(bk)...)
-    x0 === nothing && (x0 = zero_initial_guess(op))
-    residual!(b, op, x0)
-    (op, x0)
+# right-hand side of an L2Projector: a load-only operator (no mass form); the next projections change the load
+# (a new field x) without building new tables
+function HyperFEM.ComputationalModels.projection_rhs!(bk::CompiledBackend, b, lf, W, previous)
+    op = previous === nothing ? AffineKernelOperator(nothing, lf, W, W; _options(bk)...) : update(previous, lf)
+    assemble_vector!(b, op)
+    op
 end
 
 function HyperFEM.ComputationalModels.load_vector!(::CompiledBackend, b, lf, U, V, assem, previous)
-    previous isa KernelOperator || error("HyperFEM: load_vector! with the kernel backend needs the operator of linear_system")
-    op = update(previous, _load_res(lf), last(HyperFEMKernels.forms(previous)))
-    residual!(b, op, zero_initial_guess(op))
-    b .*= -1.0
+    previous isa AffineKernelOperator || error("HyperFEM: load_vector! with the kernel backend needs the operator of linear_system")
+    op = update(previous, _load(lf, V))
+    assemble_vector!(b, op)
     op
 end
 
