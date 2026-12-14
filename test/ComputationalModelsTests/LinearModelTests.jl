@@ -239,7 +239,20 @@ end
     m = HarmonicModel(l, a, U, V, bc; backend)
     solve!(m, ω)
     @test sqrt(abs(sum(∫((e -> e ⋅ conj(e)) ∘ (get_state(m) - uref))dΩ))) < 1e-12 * norm(get_free_dof_values(uref))
-    @test all(d -> d ≈ 1.0e-3 * load(ω) || d ≈ 2.0e-3 * load(ω), get_dirichlet_dof_values(U))   # restored
+    @test all(d -> d ≈ 1.0e-3 * load(ω) || d ≈ 2.0e-3 * load(ω), get_dirichlet_dof_values(U))
+  end
+end
+
+@testset "A linear form returning zero is no load (Dirichlet lift only), a nonzero number an error, both backends" begin
+  p = linear_test_problem()
+  l0(v) = 0.0
+  xref = get_free_dof_values(solve(LUSolver(), AffineFEOperator(p.a, v -> ∫(0.0 * v)p.dΩ, p.U, p.V)))
+  x1 = assemble_matrix(p.a, p.U, p.V) \ assemble_vector(p.l, p.V)   # several linear forms: no Dirichlet lift
+  for backend in LINEAR_TEST_BACKENDS
+    @test solve!(StaticLinearModel(l0, p.a, p.U, p.V, p.bc; backend)) ≈ xref
+    y1, y0 = HyperFEM.ComputationalModels.blocks(solve!(StaticLinearModel([p.l, l0], p.a, p.U, p.V, p.bc; backend)))
+    @test y1 ≈ x1 && iszero(y0)
+    @test_throws ArgumentError solve!(StaticLinearModel(v -> 1.0, p.a, p.U, p.V, p.bc; backend))
   end
 end
 
