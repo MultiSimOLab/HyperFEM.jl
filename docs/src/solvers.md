@@ -99,6 +99,14 @@ update of internal variables keeps all threads), for instance to leave threads t
 `linear_maps = false` takes dual numbers everywhere: if a run differs from `backend = :lazy`, repeating it with that
 option tells whether the linear-map shortcut is the cause.
 
+With several Julia threads, set `OPENBLAS_THREAD_TIMEOUT=20` before starting Julia (`export OPENBLAS_THREAD_TIMEOUT=20`
+in `~/.zshrc`, or `OPENBLAS_THREAD_TIMEOUT=20 julia -t 4 ...`). After every multithreaded BLAS call (the LU of a Newton
+step, for example) OpenBLAS keeps its threads spinning for about 0.27 s, and while they spin the assembly that follows
+runs slower, with either backend; with the variable they go to sleep after 1 ms and the LU is as fast. OpenBLAS reads it
+when it is loaded, so it cannot be set from inside Julia. It also applies to the separate OpenBLAS that PETSc and MUMPS
+use (GridapPETSc). Our measurement (Apple M5 Max, Julia 1.13, 4 threads, `backend = :compiled`): a Newton step of a
+P1–P1 aorta flow (16.7k dofs) takes 152 ms instead of 260 with Julia's LU, and 145 ms instead of 243 with MUMPS.
+
 With `backend = CompiledBackend(jacobian = :matrixfree)` the nonlinear drivers never assemble the tangent
 for the Krylov solver: HyperFEMKernels applies it matrix-free and `MatrixFreeSolver` (GMRES, FGMRES or CG
 from Krylov.jl) solves the Newton systems on that operator. The preconditioner is a slot;

@@ -13,9 +13,9 @@ readme_content = replace(readme_content, r"https://multisimolab\.github\.io/Hype
 readme_content = replace(readme_content, r"(<p align=\"center\"><img.*?</p>)" => s"```@raw html\n\1\n```")
 write(index_path, readme_content)
 
-# Tutorials page: the intro in tutorials_intro.md plus two lists generated from the tutorials repository: the short
-# tutorials, tutorials/<name>.jl, in the order of `SHORT_TUTORIALS` (src/HyperFEMTutorials.jl of that repository),
-# and the validation examples, validation/E<NN>_<Name>.jl (src/ in older versions of the repository). The link
+# Tutorials page: the intro in tutorials_intro.md plus the list of the short tutorials of the tutorials repository,
+# tutorials/<name>.jl, in the order of `SHORT_TUTORIALS` (src/HyperFEMTutorials.jl of that repository). The
+# validation examples of that repository (validation/) are internal checks and are not listed. The link
 # text and the summary come from the script's Literate header:
 #   # # Title
 #   #
@@ -63,16 +63,7 @@ end
 
 function tutorials_list(repo_dir, sha)
   io = IOBuffer()
-  short = short_tutorials(repo_dir)
-  if !isempty(short)
-    println(io, "### Tutorials\n\nShort scripts to learn HyperFEM, in order: the problem, the theory it needs and a simple implementation.\n")
-    foreach(f -> list_entry(io, repo_dir, sha, "tutorials", f), short)
-    println(io, "\n### Validation examples\n\nLarger problems solved in full, with quantitative checks of their results.\n")
-  end
-  folder = isdir(joinpath(repo_dir, "validation")) ? "validation" : "src"
-  for file in sort(filter(f -> occursin(r"^E\d+_.*\.jl$", f), readdir(joinpath(repo_dir, folder))))
-    list_entry(io, repo_dir, sha, folder, file)
-  end
+  foreach(f -> list_entry(io, repo_dir, sha, "tutorials", f), short_tutorials(repo_dir))
   return String(take!(io))
 end
 
