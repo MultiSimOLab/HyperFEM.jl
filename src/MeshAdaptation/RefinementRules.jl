@@ -1,0 +1,53 @@
+# Refinement rules: how a cell is split into children. A rule is a type without fields; everything that depends on
+# it comes from two tables per cell shape (`new_points` and `child_points`).
+
+abstract type ForestRule end
+
+"""
+    RedRefinement()
+
+Regular (red) refinement: every cell is split into 4 children by the midpoints of its edges (triangles and
+quadrilaterals, the latter also by its centre). Children are similar to their parent.
+"""
+struct RedRefinement <: ForestRule end
+
+abstract type CellShape end
+struct TriangleCell <: CellShape end
+struct QuadrilateralCell <: CellShape end
+
+cell_shape(polytope) =
+  polytope == TRI ? TriangleCell() :
+  polytope == QUAD ? QuadrilateralCell() :
+  throw(ArgumentError("MeshForest: cell type $polytope is not supported (only TRI and QUAD)"))
+
+# New points of a split cell: local vertices of the parent whose mean is the point (padded with 0).
+new_points(::RedRefinement, ::TriangleCell) = ((1, 2, 0, 0), (1, 3, 0, 0), (2, 3, 0, 0))
+new_points(::RedRefinement, ::QuadrilateralCell) =
+  ((1, 2, 0, 0), (3, 4, 0, 0), (1, 3, 0, 0), (2, 4, 0, 0), (1, 2, 3, 4))
+
+# Vertices of each child, as indices into (parent vertices..., new points...), in Gridap's local order. Child i
+# contains parent vertex i; the central triangle keeps the orientation of its parent.
+child_points(::RedRefinement, ::TriangleCell) = ((1, 4, 5), (4, 2, 6), (5, 6, 3), (6, 5, 4))
+child_points(::RedRefinement, ::QuadrilateralCell) = ((1, 5, 7, 9), (5, 2, 9, 8), (7, 9, 3, 6), (9, 8, 6, 4))
+
+num_children(rule, shape) = length(child_points(rule, shape))
+
+# Identity of a created vertex: the sorted vertices it is the mean of. Edge midpoint: (0, 0, a, b), a < b; cell
+# centre: its four vertices sorted. No geometry and no tolerances are involved.
+const PointKey = NTuple{4,Int32}
+
+function point_key(vertices, point)
+  a, b = minmax(vertices[point[1]], vertices[point[2]])
+  point[3] == 0 && return (Int32(0), Int32(0), a, b)
+  c, d = minmax(vertices[point[3]], vertices[point[4]])
+  a, c = minmax(a, c)
+  b, d = minmax(b, d)
+  b, c = minmax(b, c)
+  (a, b, c, d)
+end
+
+# Coordinates computed from the sorted key, so every cell that creates the same vertex gets the same bits.
+function mean_coordinates(coordinates, key::PointKey)
+  key[1] == 0 && return (coordinates[key[3]] + coordinates[key[4]]) / 2
+  (coordinates[key[1]] + coordinates[key[2]] + coordinates[key[3]] + coordinates[key[4]]) / 4
+end
