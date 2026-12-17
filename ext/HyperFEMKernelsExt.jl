@@ -25,6 +25,11 @@ function HyperFEM.ComputationalModels.build_operator(b::CompiledBackend, res, ja
         KernelOperator(res, jac, U, V; jacobian=b.jacobian, _options(b)...)
 end
 
+function HyperFEM.ComputationalModels.build_residual_operator(b::CompiledBackend, res, jac, U, V, assem, previous)
+    previous isa KernelOperator ? HyperFEMKernels.update_residual(previous, res) :
+        HyperFEM.ComputationalModels.build_operator(b, res, jac, U, V, assem, previous)
+end
+
 # Dirichlet projection (`solve!(...; ProjectDirichlet=true)`): the linearised problem
 # jac(uh, du, v) = -res(uh, v) on ∆U is the operator r(du, v) = jac(uh, du, v) + res(uh, v),
 # j(du, ddu, v) = jac(uh, ddu, v), evaluated at du = 0: the residual there is res(uh, v) plus the

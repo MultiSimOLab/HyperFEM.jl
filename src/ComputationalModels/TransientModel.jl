@@ -211,7 +211,8 @@ the Dirichlet values are taken.
 `tangent_update`: `:iteration` (Newton with the consistent tangent), `:step` (linear in the stage
 unknown with a tangent that depends on the history — assembled once per attempt and solved once from the
 zero guess, no Newton), `:Δt` (linear with a tangent that depends on Δt only — assembled and factorised
-only when Δt changes). Explicit stages use `:Δt` (the mass alone).
+only when Δt changes). Explicit stages use `:Δt` (the mass alone); with `mass_lumping` and no `damping`
+they divide by the diagonal of the lumped mass instead, without the linear solver of `nls`.
 
 `physics` receives `update_time_step!(physics, Δt)` before every attempt; `state_updater(xh, xh⁻)` is called
 when a step is accepted, with the new state and the state of the previous step, after `post` (the
@@ -326,6 +327,10 @@ struct TransientModel{R,J,S<:TimeScheme,SP,D,N,AP,H<:StageHistory,C,HK,MF,PH,IN,
             C === nothing || append!(stepop.map_C, nonzero_map(C, A))
         end
         caches = TransientStepCache(nls, nls_cache, x, y, assem, bk, stepop, opM, opC, EnergyLog(x, hist.gd))
+        if mass_lumping && damping === nothing && !all(i -> implicit(scheme, i), 1:nstages(scheme))
+            nz = count(≤(0.0), nonzeros(stepop.M))
+            nz == 0 || error("HyperFEM: an explicit scheme with mass_lumping divides by the lumped mass, which is zero or negative on $nz free dofs")
+        end
 
         new{typeof(res),typeof(jac),typeof(scheme),typeof(spaces),typeof(dirbc),typeof(neumann),typeof(applicators),
             typeof(hist),typeof(caches),typeof(hooks),typeof(mass),typeof(physics),typeof(state_updater),
@@ -409,7 +414,11 @@ function _mass_matrices(bk, mass, damping, U, V, assem, lumping::Bool)
     C, _, opC = linear_system(bk, damping, nothing, U, V, assem)
     M, C, opM, opC
 end
-_lump(M::SparseMatrixCSC) = sparse(Diagonal(vec(sum(M; dims=2))))
+# the row sums on a diagonal pattern of exactly n entries (`nonzeros` is the diagonal, in order)
+function _lump(M::SparseMatrixCSC)
+    n = size(M, 1)
+    SparseMatrixCSC(n, n, collect(1:n+1), collect(1:n), vec(sum(M; dims=2)))
+end
 
 # the ModelOperator handed to the Newton: injectivity along the stage field, energy of the stage (§6)
 function _model_operator(hooks, spaces, stepop::TransientStepOperator, structured::Bool)
@@ -660,7 +669,9 @@ function _build_stage!(m::TransientModel, st::TimeStep, i::Int, tn::Float64, Δt
     o.use_b0 = h.use_β0
     o.structured ? _stage_dirichlet!(U, s, h, coef) : _dcopy!(_dirichlet_values(U), _unknown_dirichlet(s, h))
     r, j = _stage_forms(m.res, m.jac, o.structured, ctx, m.neumann, ti, load)
-    o.inner = build_operator(c.backend, r, j, U, V, c.assem, o.inner)
+    # a stage without stiffness (s_K = 0, explicit) never evaluates the inner Jacobian: only the residual is updated
+    o.inner = o.structured && coef.s_K == 0.0 ? build_residual_operator(c.backend, r, j, U, V, c.assem, o.inner) :
+              build_operator(c.backend, r, j, U, V, c.assem, o.inner)
     if o.structured
         en = m.hooks.energy
         o.energy = en === nothing ? nothing : with_neumann_energy(en(ti), m.neumann, load(ti))
@@ -811,6 +822,7 @@ end
 function _solve_stage!(m::TransientModel, y::AbstractVector, Δt::Float64, implicit_stage::Bool)
     c = m.caches
     nls, cache = c.nls, c.nls_cache
+    implicit_stage || !_diagonal_stage(m) || return _solve_diagonal_stage!(c.op, cache.b, y)
     policy = implicit_stage ? m.tangent_update : :Δt
     mop = _model_operator(m.hooks, m.spaces, c.op, c.op.structured)
     if policy === :iteration
@@ -830,6 +842,16 @@ function _solve_stage!(m::TransientModel, y::AbstractVector, Δt::Float64, impli
     Algebra.solve!(dx, numerical_setup(cache), b)
     y .= dx
     return linear_converged(numerical_setup(cache))
+end
+# an explicit stage with a lumped mass and no damping: the stage residual is affine in y with the diagonal
+# matrix α M (α₂ for second order, α₁ for first order), so y = −b(0) ./ (α m), without the linear solver
+_diagonal_stage(m::TransientModel) = m.mass_lumping && m.caches.op.C === nothing
+function _solve_diagonal_stage!(o::TransientStepOperator, b::AbstractVector, y::AbstractVector)
+    fill!(y, zero(eltype(y)))
+    residual!(b, o, y)
+    α = o.dorder == 2 ? o.c.α2 : o.c.α1
+    y .= .-b ./ (α .* nonzeros(o.M))
+    true
 end
 # scale of the stage residual for the relative criterion of the Newton: the inertia term at the initial
 # guess (structured level; one SpMV), which a good predictor makes `‖R₀‖` much smaller than

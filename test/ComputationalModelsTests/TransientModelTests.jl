@@ -154,6 +154,31 @@ end
   @test nnz(ml.caches.op.M) == length(xl1)
   @test norm(xl1 - xl2) < 1e-3 * norm(xl2)
   @test norm(xl1 - xref) > 1e-3 * norm(xref)       # the lumping error is the larger one
+  # the explicit stage with a lumped mass is a division by its diagonal (no factorisation, every backend): the
+  # result of central differences written here with the stiffness, scaled by k(t) so that the stage residual changes
+  # with time, and the row sums of the mass
+  let (; U, V, dΩ, ε, σ, ρ, u0, bc) = p, Δt = t_end / 2048, k(t) = 1 + t / 2
+    K = assemble_matrix((du, v) -> ∫((σ ∘ ε(du)) ⊙ ε(v))dΩ, U, V)
+    mL = vec(sum(assemble_matrix((a, v) -> ∫(ρ * (a ⋅ v))dΩ, U, V); dims=2))
+    u = copy(get_free_dof_values(u0)); v = zero(u); a = -k(0) * (K * u) ./ mL
+    for n in 1:2048
+      u .+= Δt .* v .+ (Δt^2 / 2) .* a
+      a⁺ = -k(n * Δt) * (K * u) ./ mL
+      v .+= (Δt / 2) .* (a .+ a⁺); a = a⁺
+    end
+    res(t) = (u, v) -> ∫(k(t) * ((σ ∘ ε(u)) ⊙ ε(v)))dΩ
+    jac(t) = (u, du, v) -> ∫(k(t) * ((σ ∘ ε(du)) ⊙ ε(v)))dΩ
+    mass = (a, v) -> ∫(ρ * (a ⋅ v))dΩ
+    for b in TEST_BACKENDS_T
+      xh = FEFunction(U, copy(get_free_dof_values(u0)))
+      nls = NewtonRaphson(LUSolver(); verbose=0)
+      mb = TransientModel(res, jac, U, V, bc; scheme=CentralDifference(), mass, mass_lumping=true, xh, nls, backend=b,
+                          initial_acceleration=:solve)
+      xb, _ = solve!(mb; stepping=TimeStepping(; Δt, t_end))
+      @test mb.caches.nls_cache.ns === nothing
+      @test norm(xb - u) <= 1e-10 * norm(u)
+    end
+  end
   # energy of the trapezoidal rule and the midpoint rule: K + Π constant to round-off (linear problem)
   (; U, V, dΩ, ε, σ) = p
   K = assemble_matrix((du, v) -> ∫((σ ∘ ε(du)) ⊙ ε(v))dΩ, U, V)

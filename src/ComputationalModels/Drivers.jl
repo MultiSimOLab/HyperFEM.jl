@@ -212,6 +212,10 @@ build_operator(::LazyBackend, res, jac, U, V, assem, previous) =
     get_algebraic_operator(FEOperator(res, jac, U, V, assem))
 build_operator(b::AbstractBackend, res, jac, U, V, assem, previous) = Backends.not_available(b, "the drivers")
 
+# the operator of a stage whose Jacobian is never evaluated (explicit stages of TransientModel): a backend may
+# update only the residual of `previous` and keep its Jacobian; by default the full operator
+build_residual_operator(b::AbstractBackend, res, jac, U, V, assem, previous) = build_operator(b, res, jac, U, V, assem, previous)
+
 """
     dirichlet_projection!(backend, A, b, res, jac, uh, ∆U, V, assem, previous) -> op
 
