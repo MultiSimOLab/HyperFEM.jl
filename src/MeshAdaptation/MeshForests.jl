@@ -71,7 +71,6 @@ function table_to_tuples(table::Table, ::Val{NV}) where NV
   data, ptrs = table.data, table.ptrs
   [ntuple(i -> Int32(data[ptrs[cell]+i-1]), Val(NV)) for cell in 1:length(ptrs)-1]
 end
-table_to_tuples(cells::AbstractVector, ::Val{NV}) where NV = [NTuple{NV,Int32}(cell) for cell in cells]
 
 is_leaf(nodes::TreeNodes, node) = nodes.first_child[node] == 0 && nodes.parent[node] >= 0
 num_active_cells(forest::MeshForest) = length(forest.active.cells)

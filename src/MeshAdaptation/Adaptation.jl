@@ -97,9 +97,9 @@ function is_unbalanced(forest::MeshForest, node)
   false
 end
 
-# Sweeps over the nodes, from the last to the first, until none changes. Coarse leaves have lower ids than the fine
-# ones that unbalance them, so a descending sweep handles a whole cascade at once. Each leaf is split at most once,
-# so the result (the smallest balanced refinement) does not depend on the order of the marks.
+# Sweeps over the nodes, from the last to the first, until none changes. Coarse leaves usually have lower ids than
+# the fine ones that unbalance them, so a descending sweep handles most cascades in one pass. Each leaf is split at
+# most once, so the result (the smallest balanced refinement) does not depend on the order of the marks.
 function balance!(forest::MeshForest)
   nodes = forest.nodes
   changed = true
