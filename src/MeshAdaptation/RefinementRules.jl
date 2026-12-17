@@ -25,8 +25,8 @@ new_points(::RedRefinement, ::TriangleCell) = ((1, 2, 0, 0), (1, 3, 0, 0), (2, 3
 new_points(::RedRefinement, ::QuadrilateralCell) =
   ((1, 2, 0, 0), (3, 4, 0, 0), (1, 3, 0, 0), (2, 4, 0, 0), (1, 2, 3, 4))
 
-# Vertices of each child, as indices into (parent vertices..., new points...), in Gridap's local order. Child i
-# contains parent vertex i; the central triangle keeps the orientation of its parent.
+# Vertices of each child, as indices into (parent vertices..., new points...), in Gridap's local order. Corner child
+# i contains parent vertex i; the central triangle keeps the orientation of its parent.
 child_points(::RedRefinement, ::TriangleCell) = ((1, 4, 5), (4, 2, 6), (5, 6, 3), (6, 5, 4))
 child_points(::RedRefinement, ::QuadrilateralCell) = ((1, 5, 7, 9), (5, 2, 9, 8), (7, 9, 3, 6), (9, 8, 6, 4))
 
@@ -46,8 +46,10 @@ function point_key(vertices, point)
   (a, b, c, d)
 end
 
-# Coordinates computed from the sorted key, so every cell that creates the same vertex gets the same bits.
-function mean_coordinates(coordinates, key::PointKey)
-  key[1] == 0 && return (coordinates[key[3]] + coordinates[key[4]]) / 2
-  (coordinates[key[1]] + coordinates[key[2]] + coordinates[key[3]] + coordinates[key[4]]) / 4
+# Coordinates of a new point from the corners of the cell, in local order. The sum of two terms is commutative, and
+# the mean of four sums the two diagonals of the face, which are the same from every cell that has the face: the bits
+# do not depend on the history (the internal ids do).
+function point_coordinates(corners, point)
+  point[3] == 0 && return (corners[point[1]] + corners[point[2]]) / 2
+  ((corners[point[1]] + corners[point[4]]) + (corners[point[2]] + corners[point[3]])) / 4
 end

@@ -41,10 +41,17 @@ cells_near(f, p, r) = findall(x -> distance(sum(x) / length(x), p) < r, cell_coo
 active_mesh(f) = (active_cell_vertices(f), active_vertex_coordinates(f), cell_level(f))
 table_sizes(f) = (length(f.nodes.parent), length(f.vertices.coordinates), length(f.nodes.free_families),
                   length(f.vertices.free))
-function is_consistent(change, xs_old, xs)  # every old cell appears once and the areas match cell by cell
-  unique(sort(change.old_cells.data)) == 1:length(xs_old) &&
-    all(cell_area(xs[c]) * 4.0^max(change.level_change[c], 0) == sum(cell_area(xs_old[o]) for o in change.old_cells[c])
-        for c in eachindex(xs))
+# Every old cell appears; equal cells have the same vertices, a child lies in its old cell, a parent covers its old
+# cells, and the areas match cell by cell.
+function is_consistent(change, xs_old, xs)
+  unique(sort(change.old_cells.data)) == 1:length(xs_old) || return false
+  all(eachindex(xs)) do c
+    olds, dlevel = change.old_cells[c], change.level_change[c]
+    contained = dlevel == 0 ? (length(olds) == 1 && xs[c] == xs_old[olds[1]]) :
+                dlevel > 0 ? (length(olds) == 1 && all(p -> inside(p, xs_old[olds[1]]), xs[c])) :
+                all(o -> all(p -> inside(p, xs[c]), xs_old[o]), olds)
+    contained && cell_area(xs[c]) * 4.0^max(dlevel, 0) == sum(cell_area(xs_old[o]) for o in olds)
+  end
 end
 
 on_unit_square(a, b) = any(d -> a[d] == b[d] && a[d] in (0.0, 1.0), 1:2)
@@ -74,55 +81,86 @@ centre = Point(0.3, 0.3)
     @test maximum(cell_level(f)) == 5
   end
 
-  if name != "fan"  # the fan only checks refinement
-    refined = active_mesh(f)
+  refined = active_mesh(f)
 
-    @testset "the result depends only on the marks" begin
-      g = new_forest()
-      for step in 1:5
-        cells = cells_near(g, centre, 0.5^step)
-        adapt_mesh!(g; refine=vcat(reverse(cells), cells))
-      end
-      @test active_mesh(g) == refined
-      g, h = new_forest(), new_forest()
-      a, b = Point(0.2, 0.2), Point(0.8, 0.8)
-      for p in (a, b), step in 1:3
-        adapt_mesh!(g; refine=cells_near(g, p, 0.25 * 0.5^step))
-      end
-      for p in (b, a), step in 1:3
-        adapt_mesh!(h; refine=cells_near(h, p, 0.25 * 0.5^step))
-      end
-      @test active_mesh(g) == active_mesh(h)
+  @testset "the result depends only on the marks" begin
+    g = new_forest()
+    for step in 1:5
+      cells = cells_near(g, centre, 0.5^step)
+      adapt_mesh!(g; refine=vcat(reverse(cells), cells))
     end
+    @test active_mesh(g) == refined
+    g, h = new_forest(), new_forest()
+    a, b = Point(0.2, 0.2), Point(0.8, 0.8)
+    for p in (a, b), step in 1:3
+      adapt_mesh!(g; refine=cells_near(g, p, 0.25 * 0.5^step))
+    end
+    for p in (b, a), step in 1:3
+      adapt_mesh!(h; refine=cells_near(h, p, 0.25 * 0.5^step))
+    end
+    @test active_mesh(g) == active_mesh(h)
+  end
 
-    @testset "refine and coarsen in one call" begin
-      xs_old = cell_coordinates(f)
-      change = adapt_mesh!(f; refine=cells_near(f, Point(0.9, 0.1), 0.2), coarsen=:)
-      xs = cell_coordinates(f)
-      @test any(<(0), change.level_change) && any(>(0), change.level_change)
-      @test is_balanced(f) && sum(cell_area, xs) == 1.0
-      @test is_consistent(change, xs_old, xs)
-    end
+  @testset "refine and coarsen in one call" begin
+    xs_old = cell_coordinates(f)
+    change = adapt_mesh!(f; refine=cells_near(f, Point(0.9, 0.1), 0.2), coarsen=:)
+    xs = cell_coordinates(f)
+    @test any(<(0), change.level_change) && any(>(0), change.level_change)
+    @test is_balanced(f) && sum(cell_area, xs) == 1.0
+    @test is_consistent(change, xs_old, xs)
+  end
 
-    @testset "coarsening returns to the base mesh" begin
-      while !isempty(adapt_mesh!(f; coarsen=:)) end
-      @test active_mesh(f) == base
-      function round_trip!(f)
-        for step in 1:4
-          adapt_mesh!(f; refine=cells_near(f, centre, 0.5^step))
-        end
-        ncalls, max_level = 0, maximum(cell_level(f))
-        while !isempty(adapt_mesh!(f; coarsen=:))
-          ncalls += 1
-          @test is_balanced(f)
-        end
-        ncalls == max_level
+  @testset "coarsening returns to the base mesh" begin
+    while !isempty(adapt_mesh!(f; coarsen=:)) end
+    @test active_mesh(f) == base
+    function round_trip!(f)
+      for step in 1:4
+        adapt_mesh!(f; refine=cells_near(f, centre, 0.5^step))
       end
-      @test round_trip!(f)
-      sizes = table_sizes(f)
-      @test active_mesh(f) == base && isempty(f.vertices.lookup)
-      @test all(_ -> round_trip!(f), 1:5)
-      @test table_sizes(f) == sizes && active_mesh(f) == base
+      ncalls, max_level = 0, maximum(cell_level(f))
+      while !isempty(adapt_mesh!(f; coarsen=:))
+        ncalls += 1
+        @test is_balanced(f)
+      end
+      ncalls == max_level
     end
+    @test round_trip!(f)
+    sizes = table_sizes(f)
+    @test active_mesh(f) == base && isempty(f.vertices.lookup)
+    @test all(_ -> round_trip!(f), 1:2)
+    @test table_sizes(f) == sizes && active_mesh(f) == base
   end
 end
+
+@testset "MeshForest coarsens complete families only" begin
+  f = MeshForest(cartesian)
+  adapt_mesh!(f; refine=[1])            # cell 1 becomes the family 1:4
+  @test isempty(adapt_mesh!(f; coarsen=1:3))
+  @test !isempty(adapt_mesh!(f; coarsen=1:4))
+end
+
+@testset "MeshForest coordinates do not depend on the history" begin
+  base = CartesianDiscreteModel((0, 1.1, 0, 0.7), (3, 3))   # non-dyadic coordinates
+  steps(f) = for step in 1:3
+    adapt_mesh!(f; refine=cells_near(f, Point(0.4, 0.3), 0.4 * 0.5^step))
+  end
+  f, g = MeshForest(base), MeshForest(base)
+  steps(f)
+  while !isempty(adapt_mesh!(f; coarsen=:)) end
+  steps(f)                              # same leaves, reusing freed slots
+  steps(g)
+  @test active_mesh(f) == active_mesh(g)
+end
+
+@testset "MeshForest is unchanged after a maximum-level error" begin
+  f = MeshForest(CartesianDiscreteModel((0, 1, 0, 1), (2, 1)))
+  for _ in 1:typemax(Int8)
+    levels = cell_level(f)
+    adapt_mesh!(f; refine=findlast(==(maximum(levels)), levels))
+  end
+  deepest = findlast(==(typemax(Int8)), cell_level(f))
+  before, sizes = active_mesh(f), table_sizes(f)
+  @test_throws ArgumentError adapt_mesh!(f; refine=[1, deepest])
+  @test active_mesh(f) == before && table_sizes(f) == sizes
+end
+

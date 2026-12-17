@@ -30,8 +30,8 @@ end
     MeshForest(model::DiscreteModel; rule = RedRefinement())
 
 Refinement forest over a base mesh of triangles or quadrilaterals (one cell type, first-order geometry, no periodic
-faces). Each base cell is the root of a tree; the active mesh is the set of leaves. Change it with
-[`adapt_mesh!`](@ref); [`cell_level`](@ref) gives the level of each active cell.
+faces). Each base cell is the root of a tree; the active mesh is the set of leaves, numbered depth-first by root.
+Change it with [`adapt_mesh!`](@ref); [`cell_level`](@ref) gives the level of each active cell.
 """
 struct MeshForest{R<:ForestRule,S<:CellShape,NV,P}
   rule::R
@@ -62,10 +62,16 @@ function MeshForest(model::DiscreteModel; rule::ForestRule=RedRefinement())
     throw(ArgumentError("MeshForest: the base mesh must not have periodic faces"))
   shape = cell_shape(only(polytopes))
   cell_to_vertices = get_faces(topology, num_cell_dims(model), 0)
-  NV = length(first(cell_to_vertices))
-  cell_vertices = [NTuple{NV,Int32}(cell_to_vertices[cell]) for cell in 1:length(cell_to_vertices)]
+  nvertices = length(get_vertex_coordinates(only(polytopes)))
+  cell_vertices = table_to_tuples(cell_to_vertices, Val(nvertices))
   MeshForest(rule, shape, get_vertex_coordinates(topology), cell_vertices)
 end
+
+function table_to_tuples(table::Table, ::Val{NV}) where NV
+  data, ptrs = table.data, table.ptrs
+  [ntuple(i -> Int32(data[ptrs[cell]+i-1]), Val(NV)) for cell in 1:length(ptrs)-1]
+end
+table_to_tuples(cells::AbstractVector, ::Val{NV}) where NV = [NTuple{NV,Int32}(cell) for cell in cells]
 
 is_leaf(nodes::TreeNodes, node) = nodes.first_child[node] == 0 && nodes.parent[node] >= 0
 num_active_cells(forest::MeshForest) = length(forest.active.cells)
@@ -106,9 +112,9 @@ function update_active!(forest::MeshForest)
     push!(stack, root)
     while !isempty(stack)
       node = pop!(stack)
-      first = nodes.first_child[node]
-      if first != 0
-        append!(stack, first+nchildren-1:-1:first)
+      first_child = nodes.first_child[node]
+      if first_child != 0
+        append!(stack, first_child+nchildren-1:-1:first_child)
         continue
       end
       push!(cells, node)
