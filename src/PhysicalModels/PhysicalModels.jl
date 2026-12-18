@@ -44,6 +44,7 @@ export LinearElasticity3D
 export LinearElasticity2D
 export Magnetic
 export IdealDielectric
+export IdealDielectric2D
 export IdealMagnetic
 export IdealMagnetic2D
 export HardMagnetic
@@ -77,6 +78,7 @@ export ViscoElastic
 export Electro
 export Magneto
 export Thermo
+export Micromorphic
 export ElectroMechano
 export MagnetoMechano
 export ThermoElectroMechano
@@ -122,6 +124,13 @@ abstract type Mechano <: PhysicalModel end
 abstract type Electro <: PhysicalModel end
 abstract type Magneto <: PhysicalModel end
 abstract type Thermo <: PhysicalModel end
+"""
+    Micromorphic
+
+Tag of the micromorphic kinematics, `Kinematics(Micromorphic, Solid)`: micro-deformation `Fbar = I + χ` and its
+gradient `𝔾 = ∇₀Fbar`, with `𝔾ᵢⱼₖ = ∂Fbarᵢⱼ/∂Xₖ`.
+"""
+abstract type Micromorphic <: PhysicalModel end
 
 abstract type Elasto <: Mechano end
 abstract type IsoElastic <: Elasto end
@@ -162,6 +171,8 @@ include("ThermoMechanicalModels.jl")
 include("ThermoElectroModels.jl")
 
 include("ElectroMechanicalModels.jl")
+
+include("FlexoElectroMechanicalModels.jl")
 
 include("MagnetoMechanicalModels.jl")
 

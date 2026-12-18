@@ -66,6 +66,7 @@ end
 @publish PhysicalModels ThermalVolumetric
 @publish PhysicalModels ThermalDeviatoric
 @publish PhysicalModels IdealDielectric
+@publish PhysicalModels IdealDielectric2D
 @publish PhysicalModels Magnetic
 @publish PhysicalModels IdealMagnetic
 @publish PhysicalModels IdealMagnetic2D
@@ -94,6 +95,7 @@ end
 
 @publish PhysicalModels Mechano
 @publish PhysicalModels Thermo
+@publish PhysicalModels Micromorphic
 @publish PhysicalModels Electro
 @publish PhysicalModels Magneto
 @publish PhysicalModels ThermoMechano

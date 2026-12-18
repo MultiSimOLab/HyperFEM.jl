@@ -129,38 +129,3 @@ function Dissipation(obj::ElectroMechModel)
   D(F, E, X::Vararg{Any,K}) where {K} = Dvis(F, X...)
 end
 
-struct FlexoElectroModel{EM<:ElectroMechano} <: FlexoElectro{EM}
-  electromechano::EM
-  κ::Float64
-
-  function FlexoElectroModel(electro::E, mechano::M; κ=1.0) where {E<:Electro,M<:Mechano}
-    physmodel = ElectroMechModel(electro, mechano)
-    new{ElectroMechModel{E,M}}(physmodel, κ)
-  end
-
-  function FlexoElectroModel(; electro::E, mechano::M, κ=1.0) where {E<:Electro,M<:Mechano}
-    physmodel = ElectroMechModel(electro, mechano)
-    new{ElectroMechModel{E,M}}(physmodel, κ)
-  end
-
-  function (obj::FlexoElectroModel)()
-    e₁ = VectorValue(1.0, 0.0, 0.0)
-    e₂ = VectorValue(0.0, 1.0, 0.0)
-    e₃ = VectorValue(0.0, 0.0, 1.0)
-    # Φ(ϕ₁,ϕ₂,ϕ₃)=ϕ₁ ⊗ e₁+ϕ₂ ⊗ e₂+ϕ₃ ⊗ e₃
-    f1(δϕ) = δϕ ⊗ e₁
-    f2(δϕ) = δϕ ⊗ e₂
-    f3(δϕ) = δϕ ⊗ e₃
-    Φ(ϕ₁, ϕ₂, ϕ₃) = (f1 ∘ (ϕ₁) + f2 ∘ (ϕ₂) + f3 ∘ (ϕ₃))
-
-    Ψ, ∂Ψ∂F, ∂Ψ∂E, ∂Ψ∂FF, ∂Ψ∂EF, ∂Ψ∂EE = obj.electromechano()
-    return Ψ, ∂Ψ∂F, ∂Ψ∂E, ∂Ψ∂FF, ∂Ψ∂EF, ∂Ψ∂EE, Φ
-  end
-end
-
-# the state, the time step and the dissipation are those of the electro-mechanical model
-update_time_step!(obj::FlexoElectroModel, Δt::Float64) = update_time_step!(obj.electromechano, Δt)
-initial_state(obj::FlexoElectroModel) = initial_state(obj.electromechano)
-Gridap.CellData.update_state!(obj::FlexoElectroModel, state, args...) =
-  update_state!(obj.electromechano, state, args...)
-Dissipation(obj::FlexoElectroModel) = Dissipation(obj.electromechano)

@@ -143,3 +143,24 @@ end
 
 
 end
+
+@testset "FlexoElectroMechanics: jacobian of the residual" begin
+  # monolithic forms in 2D: the assembled jacobian is the derivative of the residual (all nine blocks) and symmetric
+  material = FlexoElectroModel(mechano=MooneyRivlin2D(λ=3.0, μ1=1.0, μ2=2.0), electro=IdealDielectric2D(ε=1.3),
+                               κ=2.5, μ=3.0, ℓ=0.4, ν=0.7)
+  kine = (Kinematics(Mechano, Solid), Kinematics(Electro, Solid), Kinematics(Micromorphic, Solid))
+  model = CartesianDiscreteModel((0, 1, 0, 1), (2, 2))
+  dΩ = Measure(Triangulation(model), 4)
+  Vu = TestFESpace(model, ReferenceFE(lagrangian, VectorValue{2,Float64}, 2), conformity=:H1)
+  Vφ = TestFESpace(model, ReferenceFE(lagrangian, Float64, 2), conformity=:H1)
+  Vχ = TestFESpace(model, ReferenceFE(lagrangian, TensorValue{2,2,Float64,4}, 1), conformity=:H1)
+  X = MultiFieldFESpace([Vu, Vφ, Vχ])
+  x = 0.05 .* sin.(1.3 .* (1:num_free_dofs(X)))
+  dx = cos.(0.7 .* (1:num_free_dofs(X)))
+  r(x) = assemble_vector(y -> residual(material, kine, FEFunction(X, x), y, dΩ), X)
+  K = assemble_matrix((dxh, y) -> jacobian(material, kine, FEFunction(X, x), dxh, y, dΩ), X, X)
+  h = 1e-6
+  Kdx = (r(x + h * dx) - r(x - h * dx)) / (2h)
+  @test norm(K * dx - Kdx) / norm(Kdx) < 1e-6
+  @test norm(K - K') / norm(K) < 1e-12
+end

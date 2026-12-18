@@ -98,20 +98,22 @@ end
 
   physmec = MooneyRivlin3D(λ=10.0, μ1=1.0, μ2=1.0)
   physelec = IdealDielectric(ε=1.0)
-  physmodel = FlexoElectroModel(mechano=physmec, electro=physelec, κ=1000.0)
-
-  Ψ, ∂Ψu, ∂Ψφ, ∂Ψuu, ∂Ψφu, ∂Ψφφ, Φ = physmodel()
+  physmodel = FlexoElectroModel(mechano=physmec, electro=physelec, κ=1000.0, μ=1.0, ℓ=0.1, ν=0.5)
 
   F, _, _ = get_Kinematics(Kin_mec; Λ=1.0)
   E = get_Kinematics(Kin_elec; Λ=1.0)
   X = VectorValue(2.4, 1.9, 3.3)
 
-  @test (Ψ(F(∇u1, X), E(∇φ))) == 13.408299698687056
-  @test norm(∂Ψu(F(∇u1, X), E(∇φ))) == 58.375248703633474
-  @test norm(∂Ψφ(F(∇u1, X), E(∇φ))) == 1.2365693126167825
-  @test norm(∂Ψuu(F(∇u1, X), E(∇φ))) == 208.40589433833898
-  @test norm(∂Ψφφ(F(∇u1, X), E(∇φ))) == 3.8963298254031042
-  @test norm(∂Ψφu(F(∇u1, X), E(∇φ))) == 5.910650247536949
+  # at Fbar = F and without micro-gradient the model is its electro-mechanical model
+  D = physmodel()
+  Fh, Eh, Gh = F(∇u1, X), E(∇φ), zero(ThirdOrderTensorValue{3,3,3,Float64})
+  ∂Ψuu = physmodel.electromechano()[4]
+  @test D.Ψ(Fh, Eh, Fh, Gh) == 13.408299698687056
+  @test norm(D.∂Ψ∂F(Fh, Eh, Fh, Gh)) == 58.375248703633474
+  @test norm(D.∂Ψ∂E(Fh, Eh, Fh, Gh)) == 1.2365693126167825
+  @test norm(∂Ψuu(Fh, Eh)) == 208.40589433833898
+  @test norm(D.∂Ψ∂EE(Fh, Eh, Fh, Gh)) == 3.8963298254031042
+  @test norm(D.∂Ψ∂EF(Fh, Eh, Fh, Gh)) == 5.910650247536949
 end
 
 

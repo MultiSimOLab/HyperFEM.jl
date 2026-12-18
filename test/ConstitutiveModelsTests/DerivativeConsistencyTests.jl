@@ -341,3 +341,64 @@ end
     @test branch.Δt[] == 0.25
   end
 end
+
+const DC_E2 = VectorValue(0.3, -0.2)
+
+@testset "Derivative consistency: IdealDielectric2D" begin
+  Ψ, ΨF, ΨE, ΨFF, ΨEF, ΨEE = (PM.MooneyRivlin2D(λ=3.0, μ1=1.0, μ2=2.0) + PM.IdealDielectric2D(ε=1.3))()
+  @testset "$s" for s in (:small, :large, :compression)
+    a = (DC_F2[s], DC_E2)
+    @test dc_error(ΨF, Ψ, a, 1) < DC_RTOL
+    @test dc_error(ΨE, Ψ, a, 2) < DC_RTOL
+    @test dc_error(ΨFF, ΨF, a, 1) < DC_RTOL
+    @test dc_error(ΨEF, ΨE, a, 1) < DC_RTOL
+    @test dc_error(ΨEE, ΨE, a, 2) < DC_RTOL
+  end
+end
+
+"Relative error between `reduced(args...) ⊗ I` and the derivative of `low` with respect to the third-order `args[k]`."
+function dc_error_reduced(reduced, low, args, k)
+  𝔾 = args[k]
+  n = dc_ncomp(𝔾)
+  unit(i) = typeof(𝔾)(ntuple(j -> Float64(j == i), n))
+  divergence_matrix = reduce(hcat, [dc_vals(PM.micro_divergence(unit(i))) for i in 1:n])   # 𝔾 ↦ 𝔾:I
+  R = reshape(dc_vals(reduced(args...)), :, size(divergence_matrix, 1))
+  M = dc_fdjac(low, args, k)
+  norm(R * divergence_matrix .- M) / max(norm(M), 1e-300)
+end
+
+dc_third(D) = ThirdOrderTensorValue{D,D,D,Float64}(ntuple(i -> 0.37 * sin(1.7i), D^3))
+
+@testset "Derivative consistency: FlexoElectroModel" begin
+  cases = (("2D", PM.MooneyRivlin2D(λ=3.0, μ1=1.0, μ2=2.0), PM.IdealDielectric2D(ε=1.3), DC_F2, DC_E2,
+            TensorValue(1.1, -0.2, 0.15, 1.25)),
+           ("3D", PM.MooneyRivlin3D(λ=3.0, μ1=1.0, μ2=2.0), PM.IdealDielectric(ε=1.3), DC_F3, DC_E3,
+            TensorValue(1.1, -0.2, 0.05, 0.15, 1.25, 0.1, -0.1, 0.2, 0.9)))
+  for (dim, mechano, electro, Fs, E, Fbar) in cases
+    d = PM.FlexoElectroModel(electro, mechano; κ=2.5, μ=3.0, ℓ=0.4, ν=0.7)()
+    𝔾 = dc_third(size(Fbar, 1))
+    @testset "$dim, $s" for s in (:small, :large, :compression)
+      a = (Fs[s], E, Fbar, 𝔾)
+      for (high, low, k) in ((d.∂Ψ∂F, d.Ψ, 1), (d.∂Ψ∂E, d.Ψ, 2), (d.∂Ψ∂Fbar, d.Ψ, 3), (d.∂Ψ∂𝔾, d.Ψ, 4),
+                             (d.∂Ψ∂FF, d.∂Ψ∂F, 1), (d.∂Ψ∂EF, d.∂Ψ∂E, 1), (d.∂Ψ∂EE, d.∂Ψ∂E, 2),
+                             (d.∂Ψ∂FbarF, d.∂Ψ∂Fbar, 1), (d.∂Ψ∂FbarFbar, d.∂Ψ∂Fbar, 3), (d.∂Ψ∂EFbar, d.∂Ψ∂E, 3))
+        @test dc_error(high, low, a, k) < DC_RTOL
+      end
+      # second derivatives with 𝔾, in their reduced form
+      @test dc_error_reduced(d.∂Ψ∂Eg, d.∂Ψ∂E, a, 4) < DC_RTOL
+      @test dc_error_reduced(d.∂Ψ∂Fbarg, d.∂Ψ∂Fbar, a, 4) < DC_RTOL
+      M = dc_fdjac(d.∂Ψ∂𝔾, a, 4)
+      @test norm(M - d.∂Ψ∂𝔾𝔾(a...) * I) / norm(M) < DC_RTOL
+      @test norm(dc_fdjac(d.∂Ψ∂𝔾, a, 1)) < 1e-8          # ∂²Ψ/∂F∂𝔾 = 0
+    end
+    @testset "$dim, uniform state" begin
+      # Fbar = F and no gradient: no flexoelectric polarisation, the electro-mechanical model
+      F, 𝔾0 = Fs.large, zero(𝔾)
+      Ψem, Pem, Dem = PM.ElectroMechModel(electro, mechano)()
+      @test d.Ψ(F, E, F, 𝔾0) == Ψem(F, E)
+      @test d.∂Ψ∂F(F, E, F, 𝔾0) == Pem(F, E)
+      @test d.∂Ψ∂E(F, E, F, 𝔾0) == Dem(F, E)
+      @test norm(d.∂Ψ∂Fbar(F, E, F, 𝔾0)) == 0
+    end
+  end
+end

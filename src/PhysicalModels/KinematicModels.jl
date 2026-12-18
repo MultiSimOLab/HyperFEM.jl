@@ -45,6 +45,13 @@ struct Kinematics{T1,T2} <: KinematicModel
     function Kinematics(::Type{Thermo}, ::Type{Solid})
         new{Thermo,Solid}(nothing)
     end
+
+    # micro-deformation Fbar = I + χ of a micromorphic model and its gradient 𝔾 = ∇₀Fbar, 𝔾ᵢⱼₖ = ∂Fbarᵢⱼ/∂Xₖ
+    function Kinematics(::Type{Micromorphic}, ::Type{Solid})
+        Fbar(χ) = one(χ) + χ
+        𝔾(∇χ) = ∇χ'ᵏⁱʲ
+        new{Micromorphic,Solid}((Fbar, 𝔾))
+    end
 end
 
 get_Kinematics(obj::Kinematics; Λ=1.0) = obj.metrics
