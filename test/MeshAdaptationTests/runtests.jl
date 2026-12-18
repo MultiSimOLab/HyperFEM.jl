@@ -11,6 +11,7 @@ using Test
 
   @time begin
     include("DiscreteModelTests.jl")
+    include("HangingConstraintsTests.jl")
   end
 
 end

@@ -255,6 +255,7 @@ end
 @publish MeshAdaptation adapt_mesh!
 @publish MeshAdaptation cell_level
 @publish MeshAdaptation discrete_model
+@publish MeshAdaptation hanging_constraints
 
 @publish Solvers NewtonRaphson
 @publish Solvers NewtonTolerances
