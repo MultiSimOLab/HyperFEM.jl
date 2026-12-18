@@ -371,7 +371,8 @@ state_storage(backend) = backend === :compiled ? KernelState : CellState
     ("HessianRegularization", () -> HessianRegularization(visco()), (Fh, Fh⁻), (Fh,)),
     ("HessianRegularization with TangentSwitch", () -> HessianRegularization(visco(); switch=TangentSwitch(true)),
       (Fh, Fh⁻), (Fh,)),
-    ("FlexoElectroModel", () -> FlexoElectroModel(electro=diel, mechano=visco(), κ=1.0, μ=1.0, ℓ=0.1, ν=0.5), (Fh, Eh, Fh⁻), (Fh, Fh⁻)),
+    ("FlexoElectroModel", () -> FlexoElectroModel(electro=diel, mechano=visco(), κ=1.0, μ=1.0, ℓ=0.1, ν=0.5),
+      (Fh, Eh, Fh⁻), (Fh, Fh⁻)),
     ("ThermoMechModel", () -> ThermoMechModel(thermo, visco(), law), (Fh, θh, Fh⁻), (Fh, Fh⁻)),
     ("ThermalDeviatoric", () -> PM.ThermalDeviatoric(visco(), law), (Fh, θh, Fh⁻), (Fh, Fh⁻)),
     ("ThermoMech_Bonet", () -> ThermoMech_Bonet(tvol, visco(), law, law), (Fh, θh, Fh⁻), (Fh, Fh⁻)),
@@ -450,7 +451,8 @@ end
   Dref = Dissipation(ref)(F, Fn, Cv, Cv)
   @test Dref != 0
   for (name, wrap) in [("HessianRegularization", HessianRegularization),
-                       ("FlexoElectroModel", v -> FlexoElectroModel(electro=IdealDielectric(ε=1.0), mechano=v, κ=1.0, μ=1.0, ℓ=0.1, ν=0.5))]
+                       ("FlexoElectroModel",
+                        v -> FlexoElectroModel(electro=IdealDielectric(ε=1.0), mechano=v, κ=1.0, μ=1.0, ℓ=0.1, ν=0.5))]
     @testset "$name" begin
       inner = visco()
       model = wrap(inner)

@@ -8,9 +8,10 @@
 
 Flexoelectric model at finite strains with a micro-deformation `Fbar` and its gradient `𝔾 = ∇₀Fbar`:
 `Ψ(F, E, Fbar, 𝔾) = Ψem(F, E) + κ/2 |F - Fbar|² + μℓ²/2 𝔾⋮𝔾 + ν (Fbar⁻ᵀE)⋅g`, with `g = 𝔾:I` (`gᵢ = 𝔾ᵢⱼⱼ`).
-`model()` returns a NamedTuple of functions of `(F, E, Fbar, 𝔾)`: the six of the electro-mechanical model for the
-complete energy, the derivatives in `Fbar` and `𝔾`, and the second derivatives with `𝔾` in reduced form
-(`∂²Ψ/∂E∂𝔾 = ∂Ψ∂Eg ⊗ I`, `∂²Ψ/∂Fbar∂𝔾 = ∂Ψ∂Fbarg ⊗ I`, `∂²Ψ/∂𝔾∂𝔾 = ∂Ψ∂𝔾𝔾 𝕀`).
+`model()` returns a NamedTuple of functions of `(F, E, Fbar, 𝔾, vars...)` (`vars`: those of the electro-mechanical
+model, e.g. the state of a viscous one): the six of `ElectroMechModel` for the complete energy, the derivatives in
+`Fbar` and `𝔾`, and the second derivatives with `𝔾` reduced (`∂Ψ∂Eg ⊗ I`, `∂Ψ∂Fbarg ⊗ I`, `∂Ψ∂𝔾𝔾 𝕀`).
+`update_state!` and `Dissipation` take the arguments of the electro-mechanical model, without `Fbar` and `𝔾`.
 Ortigosa, Martínez-Frutos and Gil, CMAME 401 (2022) 115604.
 """
 struct FlexoElectroModel{EM<:ElectroMechano} <: FlexoElectro{EM}

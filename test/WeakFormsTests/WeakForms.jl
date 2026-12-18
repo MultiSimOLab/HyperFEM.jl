@@ -164,3 +164,42 @@ end
   @test norm(K * dx - Kdx) / norm(Kdx) < 1e-6
   @test norm(K - K') / norm(K) < 1e-12
 end
+
+@testset "Micromorphic kinematics: index order of 𝔾" begin
+  # χᵢⱼ = aᵢⱼₖ Xₖ gives 𝔾 = a and g = 𝔾:I with gᵢ = aᵢⱼⱼ (a permutation of 𝔾 passes the jacobian test, not this one)
+  Fbar, 𝔾 = get_Kinematics(Kinematics(Micromorphic, Solid))
+  for D in (2, 3)
+    a = ThirdOrderTensorValue{D,D,D,Float64}(ntuple(n -> sin(1.3n), D^3))
+    χ(X) = TensorValue{D,D,Float64,D^2}(ntuple(n -> sum(a[(n-1)%D+1, (n-1)÷D+1, k] * X[k] for k in 1:D), D^2))
+    model = CartesianDiscreteModel(ntuple(i -> isodd(i) ? 0 : 1, 2D), ntuple(_ -> 2, D))
+    χh = interpolate(χ, TestFESpace(model, ReferenceFE(lagrangian, TensorValue{D,D,Float64,D^2}, 1), conformity=:H1))
+    G = (𝔾 ∘ ∇(χh))(Point(ntuple(_ -> 0.3, D)))
+    @test norm(G - a) < 1e-12
+    @test norm(HyperFEM.PhysicalModels.micro_divergence(G) - VectorValue(ntuple(i -> sum(a[i, j, j] for j in 1:D), D))) < 1e-12
+  end
+end
+
+@testset "FlexoElectroMechanics: 3D with a viscous electro-mechanical model" begin
+  # third-order contractions in 3D, and the internal variables passed after (F, E, Fbar, 𝔾); the viscous tangent
+  # is not symmetric, so only the derivative of the residual is checked
+  viscous = GeneralizedMaxwell(NeoHookean3D(λ=3.0, μ=1.0), ViscousPolyconvex(μ=2.0, τ=0.5))
+  material = FlexoElectroModel(mechano=viscous, electro=IdealDielectric(ε=1.3), κ=2.5, μ=3.0, ℓ=0.4, ν=0.7)
+  update_time_step!(material, 0.1)
+  kine = (Kinematics(Mechano, Solid), Kinematics(Electro, Solid), Kinematics(Micromorphic, Solid))
+  F, _, _ = get_Kinematics(kine[1])
+  model = CartesianDiscreteModel((0, 1, 0, 1, 0, 1), (1, 1, 1))
+  dΩ = Measure(Triangulation(model), 4)
+  Vu = TestFESpace(model, ReferenceFE(lagrangian, VectorValue{3,Float64}, 2), conformity=:H1)
+  Vφ = TestFESpace(model, ReferenceFE(lagrangian, Float64, 2), conformity=:H1)
+  Vχ = TestFESpace(model, ReferenceFE(lagrangian, TensorValue{3,3,Float64,9}, 1), conformity=:H1)
+  X = MultiFieldFESpace([Vu, Vφ, Vχ])
+  un = FEFunction(Vu, 0.01 .* cos.(1:num_free_dofs(Vu)))
+  vars = (F ∘ ∇(un)', CellState(material, dΩ)...)
+  x = 0.05 .* sin.(1.3 .* (1:num_free_dofs(X)))
+  dx = cos.(0.7 .* (1:num_free_dofs(X)))
+  r(x) = assemble_vector(y -> residual(material, kine, FEFunction(X, x), y, dΩ, 1.0, vars...), X)
+  K = assemble_matrix((dxh, y) -> jacobian(material, kine, FEFunction(X, x), dxh, y, dΩ, 1.0, vars...), X, X)
+  h = 1e-6
+  Kdx = (r(x + h * dx) - r(x - h * dx)) / (2h)
+  @test norm(K * dx - Kdx) / norm(Kdx) < 1e-6
+end
