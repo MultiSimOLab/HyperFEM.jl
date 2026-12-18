@@ -26,6 +26,15 @@ Public  = true
 Private = false
 ```
 
+## MeshAdaptation
+
+```@autodocs
+Modules = [HyperFEM.MeshAdaptation]
+Order   = [:module, :type, :function, :macro]
+Public  = true
+Private = false
+```
+
 ## PhysicalModels
 
 ```@autodocs

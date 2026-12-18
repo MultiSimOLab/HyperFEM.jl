@@ -97,6 +97,7 @@ makedocs(
     HyperFEM.DiscreteModeling,
     HyperFEM.DiscreteModeling.EvolutionFunctions,
     HyperFEM.DiscreteModeling.CartesianTags,
+    HyperFEM.MeshAdaptation,
     HyperFEM.ComputationalModels
   ],
   pages = [

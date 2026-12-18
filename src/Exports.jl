@@ -250,6 +250,11 @@ end
 @publish DiscreteModeling aspect_ratio
 @publish DiscreteModeling element_size
 
+@publish MeshAdaptation MeshForest
+@publish MeshAdaptation MeshChange
+@publish MeshAdaptation adapt_mesh!
+@publish MeshAdaptation cell_level
+
 @publish Solvers NewtonRaphson
 @publish Solvers NewtonTolerances
 @publish Solvers NewtonLog
