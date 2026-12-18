@@ -26,12 +26,42 @@ struct ActiveMesh
   vertex_number::Vector{Int32}       # tree vertex -> active vertex (0: unused)
 end
 
+# Labels of the base mesh: entity of every local face (vertices, edges, cell, in Gridap's local order) of each base
+# cell, and a copy of the tags. Faces of the active mesh inherit the entity of the base face they lie on.
+struct BaseLabels
+  face_entity::Matrix{Int32}              # local face x base cell
+  tag_to_entities::Vector{Vector{Int32}}
+  tag_to_name::Vector{String}
+end
+
+function BaseLabels(model::DiscreteModel)
+  topology, labels = get_grid_topology(model), get_face_labeling(model)
+  D = num_cell_dims(model)
+  polytope = only(get_polytopes(topology))
+  nfaces = [num_faces(polytope, d) for d in 0:D]
+  face_entity = Matrix{Int32}(undef, sum(nfaces), num_cells(model))
+  offset = 0
+  for d in 0:D
+    cell_faces, entity = get_faces(topology, D, d), get_face_entity(labels, d)
+    for cell in 1:num_cells(model), (k, face) in enumerate(cell_faces[cell])
+      face_entity[offset+k, cell] = entity[face]
+    end
+    offset += nfaces[d+1]
+  end
+  BaseLabels(face_entity, deepcopy(labels.tag_to_entities), copy(labels.tag_to_name))
+end
+
+# Without a model: every face in entity 1 and no tags.
+BaseLabels(shape::CellShape, ncells) =
+  BaseLabels(ones(Int32, num_faces(cell_polytope(shape)), ncells), Vector{Int32}[], String[])
+
 """
     MeshForest(model::DiscreteModel; rule = RedRefinement())
 
 Refinement forest over a base mesh of triangles or quadrilaterals (one cell type, first-order geometry, no periodic
-faces). Each base cell is the root of a tree; the active mesh is the set of leaves, numbered depth-first by root.
-Change it with [`adapt_mesh!`](@ref); [`cell_level`](@ref) gives the level of each active cell.
+faces). Each base cell is the root of a tree; the active mesh is the set of leaves, numbered depth-first by root,
+and keeps the labels of the base mesh. Change it with [`adapt_mesh!`](@ref); [`discrete_model`](@ref) gives its
+Gridap model and [`cell_level`](@ref) the level of each active cell.
 """
 struct MeshForest{R<:ForestRule,S<:CellShape,NV,P}
   rule::R
@@ -39,16 +69,18 @@ struct MeshForest{R<:ForestRule,S<:CellShape,NV,P}
   nodes::TreeNodes{NV}
   vertices::TreeVertices{P}
   active::ActiveMesh
+  labels::BaseLabels
 end
 
 function MeshForest(rule::ForestRule, shape::CellShape, coordinates::AbstractVector{P},
-                    cell_vertices::AbstractVector{NTuple{NV,Int32}}) where {P,NV}
+                    cell_vertices::AbstractVector{NTuple{NV,Int32}},
+                    labels::BaseLabels=BaseLabels(shape, length(cell_vertices))) where {P,NV}
   ncells, nvertices = length(cell_vertices), length(coordinates)
   nodes = TreeNodes{NV}(zeros(Int32, ncells), zeros(Int32, ncells), zeros(Int8, ncells), collect(cell_vertices),
                         Int32[], ncells)
   vertices = TreeVertices{P}(collect(coordinates), zeros(Int32, nvertices), Dict{PointKey,Int32}(), Int32[],
                              nvertices)
-  forest = MeshForest(rule, shape, nodes, vertices, ActiveMesh(Int32[], Int32[], Int8[], Int32[]))
+  forest = MeshForest(rule, shape, nodes, vertices, ActiveMesh(Int32[], Int32[], Int8[], Int32[]), labels)
   update_active!(forest)
 end
 
@@ -64,7 +96,7 @@ function MeshForest(model::DiscreteModel; rule::ForestRule=RedRefinement())
   cell_to_vertices = get_faces(topology, num_cell_dims(model), 0)
   nvertices = length(get_vertex_coordinates(only(polytopes)))
   cell_vertices = table_to_tuples(cell_to_vertices, Val(nvertices))
-  MeshForest(rule, shape, get_vertex_coordinates(topology), cell_vertices)
+  MeshForest(rule, shape, get_vertex_coordinates(topology), cell_vertices, BaseLabels(model))
 end
 
 function table_to_tuples(table::Table, ::Val{NV}) where NV
@@ -74,6 +106,7 @@ end
 
 is_leaf(nodes::TreeNodes, node) = nodes.first_child[node] == 0 && nodes.parent[node] >= 0
 num_active_cells(forest::MeshForest) = length(forest.active.cells)
+Gridap.Geometry.num_cells(forest::MeshForest) = num_active_cells(forest)
 
 """
     cell_level(forest::MeshForest) -> Vector{Int8}

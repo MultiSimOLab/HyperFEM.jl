@@ -9,4 +9,8 @@ using Test
     include("MeshForestTests.jl")
   end
 
+  @time begin
+    include("DiscreteModelTests.jl")
+  end
+
 end

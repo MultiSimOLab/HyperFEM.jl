@@ -1,0 +1,93 @@
+# Gridap model of the active mesh, with the labels of the base mesh.
+
+"""
+    discrete_model(forest::MeshForest) -> UnstructuredDiscreteModel
+
+Gridap model of the active mesh: cell `i` is active cell `i`, and faces inherit the entity of the base face they lie
+on, with the tags of the base model. The type does not change with the mesh. Build it again after
+[`adapt_mesh!`](@ref). The mesh has hanging nodes: use [`hanging_constraints`](@ref) for continuous spaces, and
+select the boundary by tag (`Boundary(model)` without tags also returns the hanging edges). On a hanging interface
+the coarse edge and its two halves are all faces, so an interior edge tag counts that stretch twice when integrated.
+"""
+function discrete_model(forest::MeshForest{R,S,NV}) where {R,S,NV}
+  connectivity, cell_root, vertex_masks = active_connectivity(forest)
+  coordinates = active_vertex_coordinates(forest)
+  ncells = length(cell_root)
+  cells = Table(connectivity, collect(Int32(1):Int32(NV):Int32(NV * ncells + 1)))
+  cell_types = fill(Int8(1), ncells)
+  polytope = cell_polytope(forest.shape)
+  grid = UnstructuredGrid(coordinates, cells, [cell_reffe(forest.shape)], cell_types, NonOriented())
+  topology = UnstructuredGridTopology(coordinates, cells, cell_types, [polytope], NonOriented())
+  labels = active_labels(forest.labels, topology, polytope, cells, cell_root, vertex_masks)
+  UnstructuredDiscreteModel(grid, topology, labels)
+end
+
+# Depth-first traversal in the order of `update_active!`, carrying for each vertex of a node a mask of the local
+# vertices of its base cell whose mean it is (the mask of a new point is the union of those of its parents).
+function active_connectivity(forest::MeshForest{R,S,NV}) where {R,S,NV}
+  (; rule, shape, nodes, active) = forest
+  ncells = num_active_cells(forest)
+  connectivity = Vector{Int32}(undef, NV * ncells)
+  cell_root = Vector{Int32}(undef, ncells)
+  vertex_masks = Vector{NTuple{NV,UInt8}}(undef, ncells)
+  nchildren = num_children(rule, shape)
+  stack = Tuple{Int32,NTuple{NV,UInt8}}[]
+  cell = 0
+  for root in 1:nodes.num_roots
+    push!(stack, (Int32(root), ntuple(i -> UInt8(1) << (i - 1), Val(NV))))
+    while !isempty(stack)
+      node, masks = pop!(stack)
+      first_child = nodes.first_child[node]
+      if first_child != 0
+        points = (masks..., map(point -> point_mask(masks, point), new_points(rule, shape))...)
+        children = child_points(rule, shape)
+        for i in nchildren:-1:1
+          push!(stack, (Int32(first_child + i - 1), map(k -> points[k], children[i])))
+        end
+        continue
+      end
+      cell += 1
+      cell_root[cell], vertex_masks[cell] = root, masks
+      for (i, vertex) in enumerate(nodes.vertices[node])
+        connectivity[NV*(cell-1)+i] = active.vertex_number[vertex]
+      end
+    end
+  end
+  connectivity, cell_root, vertex_masks
+end
+
+point_mask(masks, point) = point[3] == 0 ? masks[point[1]] | masks[point[2]] :
+  masks[point[1]] | masks[point[2]] | masks[point[3]] | masks[point[4]]
+
+# For each mask of local vertices, the smallest local face of the polytope that contains them (faces are listed by
+# increasing dimension).
+function mask_to_face(polytope)
+  faces, nvertices = get_faces(polytope), num_vertices(polytope)
+  map(1:2^nvertices-1) do mask
+    Int8(findfirst(face -> all(v -> (mask >> (v - 1)) & 1 == 0 || v in face, 1:nvertices), faces))
+  end
+end
+
+function active_labels(base::BaseLabels, topology, polytope, cells, cell_root, vertex_masks)
+  D = num_cell_dims(polytope)
+  labels = FaceLabeling([num_faces(topology, d) for d in 0:D])
+  vertex_entity, edge_entity, cell_entity = (get_face_entity(labels, d) for d in 0:D)
+  face_of_mask = mask_to_face(polytope)
+  local_edges = get_faces(polytope, 1, 0)
+  cell_edges = get_faces(topology, D, 1)
+  edges_cache = array_cache(cell_edges)
+  for cell in eachindex(cell_root)
+    entity = view(base.face_entity, :, cell_root[cell])
+    masks, vertices, edges = vertex_masks[cell], cells[cell], getindex!(edges_cache, cell_edges, cell)
+    for (i, vertex) in enumerate(vertices)
+      vertex_entity[vertex] = entity[face_of_mask[masks[i]]]
+    end
+    for (k, (i, j)) in enumerate(local_edges)
+      edge_entity[edges[k]] = entity[face_of_mask[masks[i] | masks[j]]]
+    end
+    cell_entity[cell] = entity[end]
+  end
+  append!(labels.tag_to_entities, deepcopy(base.tag_to_entities))
+  append!(labels.tag_to_name, base.tag_to_name)
+  labels
+end

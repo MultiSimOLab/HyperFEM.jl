@@ -20,6 +20,11 @@ cell_shape(polytope) =
   polytope == QUAD ? QuadrilateralCell() :
   throw(ArgumentError("MeshForest: cell type $polytope is not supported (only TRI and QUAD)"))
 
+cell_polytope(::TriangleCell) = TRI
+cell_polytope(::QuadrilateralCell) = QUAD
+cell_reffe(::TriangleCell) = TRI3
+cell_reffe(::QuadrilateralCell) = QUAD4
+
 # New points of a split cell: local vertices of the parent whose mean is the point (padded with 0). A point of four
 # vertices lists them in Gridap's local order of the face, so that (1,4) and (2,3) are its diagonals.
 new_points(::RedRefinement, ::TriangleCell) = ((1, 2, 0, 0), (1, 3, 0, 0), (2, 3, 0, 0))
