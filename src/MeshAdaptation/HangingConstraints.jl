@@ -30,38 +30,68 @@ function DofConstraints(slaves::Vector{Int32}, ptrs::Vector{Int32}, masters::Vec
 end
 
 """
-    hanging_constraints(forest::MeshForest, V::SingleFieldFESpace; tol = 1e-12) -> DofConstraints
+    hanging_constraints(forest::MeshForest, V::SingleFieldFESpace) -> DofConstraints
 
-Constraints that make a continuous Lagrangian space `V` on [`discrete_model(forest)`](@ref) conforming: each dof on a
-hanging edge is the interpolation of the dofs of the coarse edge. Dirichlet dofs are not constrained (Dirichlet wins).
-Empty, with the same type, on a conforming mesh or a discontinuous space. Weights below `tol` are dropped.
+Constraints that make a continuous Lagrangian space `V` of any order, built on all the cells of
+[`discrete_model(forest)`](@ref), conforming: each dof on a hanging edge is the interpolation of the dofs of the
+coarse edge. Dirichlet dofs are not constrained (Dirichlet wins). Empty, with the same type, on a conforming mesh or a
+discontinuous space. `FESpaceWithLinearConstraints(c.slaves, c.masters, c.weights, V)` gives the constrained space.
 """
-function hanging_constraints(forest::MeshForest{R,S,NV}, V::SingleFieldFESpace; tol::Real=1e-12) where {R,S,NV}
-  model = get_background_model(get_triangulation(V))
-  num_cells(get_triangulation(V)) == num_active_cells(forest) && is_active_model(forest, model) ||
-    throw(ArgumentError("hanging_constraints: V must be built on the whole of discrete_model(forest)"))
+function hanging_constraints(forest::MeshForest{R,S,NV}, V::SingleFieldFESpace) where {R,S,NV}
+  triangulation = get_triangulation(V)
+  model = get_background_model(triangulation)
+  covers_model(triangulation, model) && is_active_model(forest, model) ||
+    throw(ArgumentError("hanging_constraints: V must be built on all the cells of discrete_model(forest)"))
   dof_basis = testitem(get_data(get_fe_dof_basis(V)))
   dof_basis isa LagrangianDofBasis ||
     throw(ArgumentError("hanging_constraints: only Lagrangian (nodal) spaces are supported"))
-  own_dofs = only(cell_own_dofs(V))
+  polytope = cell_polytope(forest.shape)
   rows = (Int32[], Int32[1], Int32[], Float64[])   # slaves, ptrs, masters, weights
-  shapes = testitem(get_data(get_fe_basis(V)))
-  shapes_cache = return_cache(shapes, first(get_vertex_coordinates(cell_polytope(forest.shape))))
-  context = constraint_context(forest, model, V, dof_basis, own_dofs, shapes, shapes_cache, tol)
-  for (cell, node) in enumerate(forest.active.cells)
-    add_hanging_edges!(rows, context, cell, node)
+  if !is_discontinuous(V, dof_basis)
+    shapes = testitem(get_data(get_fe_basis(V)))
+    shapes_cache = return_cache(shapes, first(get_vertex_coordinates(polytope)))
+    own_dofs = face_own_dofs(dof_basis, polytope)
+    add_hanging_edges!(rows, constraint_context(forest, model, V, dof_basis, own_dofs, shapes, shapes_cache))
   end
   check_no_chains(rows[1], rows[3])
   DofConstraints(rows...)
 end
 
-function cell_own_dofs(V)
-  conformity = try
-    Gridap.FESpaces.get_cell_conformity(V)
-  catch
-    throw(ArgumentError("hanging_constraints: V has no cell conformity (use a plain Lagrangian FE space)"))
+# The cells of the triangulation are the cells of the model, in the same order.
+function covers_model(triangulation, model)
+  cells = get_glue(triangulation, Val(num_cell_dims(model))).tface_to_mface
+  length(cells) == num_cells(model) && cells == 1:length(cells)
+end
+
+# A discontinuous space has every local dof of every cell as a global dof.
+is_discontinuous(V, dof_basis) =
+  num_free_dofs(V) + num_dirichlet_dofs(V) == num_cells(get_triangulation(V)) * length(dof_basis.dof_to_node) &&
+  num_cells(get_triangulation(V)) > 1
+
+# Local dofs owned by each vertex and each edge of the reference cell, found from the position of their nodes.
+function face_own_dofs(dof_basis, polytope)
+  ξ = get_vertex_coordinates(polytope)
+  edges = get_faces(polytope, 1, 0)
+  own = [Int[] for _ in 1:length(ξ)+length(edges)]
+  close(x, y) = (x - y) ⋅ (x - y) < 1e-24
+  for (l, node) in enumerate(dof_basis.dof_to_node)
+    x = dof_basis.nodes[node]
+    i = findfirst(v -> close(x, v), ξ)
+    if i === nothing
+      e = findfirst(((a, b),) -> on_segment(x, ξ[a], ξ[b]), edges)
+      e === nothing || push!(own[length(ξ)+e], l)
+    else
+      push!(own[i], l)
+    end
   end
-  conformity.ctype_lface_own_ldofs
+  own
+end
+
+function on_segment(x, a, b)
+  d = b - a
+  t = ((x - a) ⋅ d) / (d ⋅ d)
+  r = x - a - t * d
+  0 < t < 1 && r ⋅ r < 1e-24
 end
 
 # The space must be built on the model of the current active mesh, not on one of a previous mesh.
@@ -86,15 +116,22 @@ struct ConstraintContext{F,D,B,C,E,O,T}
   cell_dofs::E
   own_dofs::O
   topology::T     # (cell -> vertices, cell -> edges, vertex -> edges, edge -> vertices, edge -> cells)
-  tol::Float64
 end
 
-function constraint_context(forest, model, V, dof_basis, own_dofs, shapes, shapes_cache, tol)
+function constraint_context(forest, model, V, dof_basis, own_dofs, shapes, shapes_cache)
   topology = get_grid_topology(model)
   D = num_cell_dims(model)
   faces = (get_faces(topology, D, 0), get_faces(topology, D, 1), get_faces(topology, 0, 1), get_faces(topology, 1, 0),
            get_faces(topology, 1, D))
-  ConstraintContext(forest, dof_basis, shapes, shapes_cache, get_cell_dof_ids(V), own_dofs, faces, Float64(tol))
+  ConstraintContext(forest, dof_basis, shapes, shapes_cache, get_cell_dof_ids(V), own_dofs, faces)
+end
+
+# Behind a function barrier: the fields of `context` are concrete here.
+function add_hanging_edges!(rows, context::ConstraintContext)
+  for (cell, node) in enumerate(context.forest.active.cells)
+    add_hanging_edges!(rows, context, cell, node)
+  end
+  nothing
 end
 
 # For each edge of the leaf whose midpoint exists (a hanging edge, seen from its coarse side), the dofs owned by the
@@ -127,7 +164,7 @@ function add_hanging_edges!(rows, context, cell, node)
 end
 
 function add_half_edge!(rows, context, half, with_midpoint, m, reference, master_dofs, coarse_dofs)
-  (; dof_basis, shapes, shapes_cache, own_dofs, tol) = context
+  (; dof_basis, shapes, shapes_cache, own_dofs) = context
   slaves, ptrs, masters, weights = rows
   cell_to_vertices, cell_to_edges, _, _, edge_to_cells = context.topology
   polytope = cell_polytope(context.forest.shape)
@@ -152,7 +189,7 @@ function add_half_edge!(rows, context, half, with_midpoint, m, reference, master
     for l in master_dofs
       dof_basis.dof_to_comp[l] == component || continue
       w = values[l][component]
-      abs(w) < tol && continue
+      abs(w) < 1e-12 && continue                                  # zero up to round-off
       push!(masters, coarse_dofs[l])
       push!(weights, w)
     end

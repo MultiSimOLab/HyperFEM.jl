@@ -1,7 +1,5 @@
 using HyperFEM.MeshAdaptation: active_cell_vertices, active_vertex_coordinates
 using Gridap.Geometry, Gridap.FESpaces, Gridap.ReferenceFEs
-using Gridap.Arrays: Table
-using SparseArrays
 
 centroids(model) = map(x -> sum(x) / length(x), get_cell_coordinates(model))
 cells_close(model, p, r) = findall(x -> sqrt(sum(abs2, (x - p).data)) < r, centroids(model))
@@ -39,6 +37,18 @@ function interface_is_x_half(model)
   get_face_mask(get_face_labeling(model), "interface", 1) == on_line
 end
 
+# Each side tag holds, in dimension 0, exactly the vertices strictly inside its side (corners have their own tags).
+function side_vertices_on_their_line(model, base)
+  X, X0 = Gridap.Geometry.get_node_coordinates(model), Gridap.Geometry.get_node_coordinates(base)
+  labels = get_face_labeling(model)
+  corner = reduce(.|, (get_face_mask(labels, tag, 0) for tag in ("tag_1", "tag_2", "tag_3", "tag_4")))
+  all(("tag_5", "tag_6", "tag_7", "tag_8")) do tag
+    a, b = X0[findall(get_face_mask(get_face_labeling(base), tag, 0))][[1, end]]
+    on_line = [abs((b - a)[1] * (x - a)[2] - (b - a)[2] * (x - a)[1]) < 1e-14 for x in X]
+    get_face_mask(labels, tag, 0) == (on_line .& .!corner)
+  end
+end
+
 @testset "discrete_model $name" for (name, simplex) in (("QUAD", false), ("TRI", true))
   base = labelled_base(simplex)
   f = adapted_forest(base)
@@ -54,7 +64,7 @@ end
 
   @testset "labels keep their measure" begin
     @test all(map((a, b) -> all(isapprox.(a, b; atol=1e-14)), label_measures(model), label_measures(base)))
-    @test interface_is_x_half(model)
+    @test interface_is_x_half(model) && side_vertices_on_their_line(model, base)
   end
 
   @testset "coarsening returns the labels of the base" begin

@@ -6,8 +6,9 @@
 Gridap model of the active mesh: cell `i` is active cell `i`, and faces inherit the entity of the base face they lie
 on, with the tags of the base model. The type does not change with the mesh. Build it again after
 [`adapt_mesh!`](@ref). The mesh has hanging nodes: use [`hanging_constraints`](@ref) for continuous spaces, and
-select the boundary by tag (`Boundary(model)` without tags also returns the hanging edges). On a hanging interface
-the coarse edge and its two halves are all faces, so an interior edge tag counts that stretch twice when integrated.
+select the boundary by tag. On a hanging interface the coarse edge and its two halves each have one cell: they are in
+`Boundary(model)` without tags, not in `SkeletonTriangulation(model)`, and an interior edge tag counts that stretch
+twice when integrated. Tags are those of the base model when the forest was created: add tags there first.
 """
 function discrete_model(forest::MeshForest{R,S,NV}) where {R,S,NV}
   connectivity, cell_root, vertex_masks = active_connectivity(forest)
@@ -75,10 +76,11 @@ function active_labels(base::BaseLabels, topology, polytope, cells, cell_root, v
   face_of_mask = mask_to_face(polytope)
   local_edges = get_faces(polytope, 1, 0)
   cell_edges = get_faces(topology, D, 1)
-  edges_cache = array_cache(cell_edges)
+  edges_cache, vertices_cache = array_cache(cell_edges), array_cache(cells)
   for cell in eachindex(cell_root)
     entity = view(base.face_entity, :, cell_root[cell])
-    masks, vertices, edges = vertex_masks[cell], cells[cell], getindex!(edges_cache, cell_edges, cell)
+    masks = vertex_masks[cell]
+    vertices, edges = getindex!(vertices_cache, cells, cell), getindex!(edges_cache, cell_edges, cell)
     for (i, vertex) in enumerate(vertices)
       vertex_entity[vertex] = entity[face_of_mask[masks[i]]]
     end

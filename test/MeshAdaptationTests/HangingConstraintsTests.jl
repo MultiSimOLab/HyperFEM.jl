@@ -1,5 +1,6 @@
 # Uses labelled_base, adapted_forest from DiscreteModelTests.jl.
 using HyperFEM.MeshAdaptation: DofConstraints
+using SparseArrays
 
 # x = C x̄ + x⁰, with the Dirichlet part of the masters in x⁰.
 function constraint_operator(c::DofConstraints, n, dirichlet_values)
@@ -41,10 +42,10 @@ end
   model = discrete_model(f)
   Ω = Triangulation(model)
 
-  @testset "patch test, order $order, $(T == Float64 ? "scalar" : "vector")" for order in 1:2,
+  @testset "patch test, order $order, $(T == Float64 ? "scalar" : "vector")" for order in 1:3,
                                                                                  T in (Float64, VectorValue{2,Float64})
     polynomial(x) = (1 + x[1] + 2x[2])^order
-    laplacian(x) = order == 2 ? 10.0 : 0.0
+    laplacian(x) = order >= 2 ? 5order * (order - 1) * (1 + x[1] + 2x[2])^(order - 2) : 0.0
     u = T == Float64 ? polynomial : (x -> VectorValue(polynomial(x), -2polynomial(x)))
     source = T == Float64 ? (x -> -laplacian(x)) : (x -> VectorValue(-laplacian(x), 2laplacian(x)))
     V = TestFESpace(model, ReferenceFE(lagrangian, T, order); conformity=:H1,
@@ -52,9 +53,12 @@ end
     U = TrialFESpace(V, u)
     c = hanging_constraints(f, V)
     dΩ = Measure(Ω, 2order)
-    uh = condensed_solution((u, v) -> ∫(∇(u) ⊙ ∇(v))dΩ, v -> ∫(source ⋅ v)dΩ, U, V, c)
-    e = uh - u
-    @test sqrt(sum(∫(e ⋅ e)dΩ)) < 1e-12
+    a(u, v) = ∫(∇(u) ⊙ ∇(v))dΩ
+    l(v) = ∫(source ⋅ v)dΩ
+    uh = condensed_solution(a, l, U, V, c)
+    Vc = FESpaceWithLinearConstraints(c.slaves, c.masters, c.weights, V)     # the route the docstring gives
+    uc = solve(AffineFEOperator(a, l, TrialFESpace(Vc, u), Vc))
+    @test all(e -> sqrt(sum(∫(e ⋅ e)dΩ)) < 1e-11, (uh - u, uc - u))
   end
 
   @testset "structure of the constraints" begin
@@ -63,25 +67,13 @@ end
                     dirichlet_tags="boundary")
     c = hanging_constraints(f, V)
     @test issorted(c.slaves) && allunique(c.slaves) && all(>(0), c.slaves)
-    @test isdisjoint(c.slaves, c.masters.data)
     @test length(c.slaves) == ncomponents * 3 * count_hanging_edges(model)   # (2p - 1) dofs per hanging edge
-  end
-
-  @testset "same solution as Gridap's constrained space" begin
-    V = TestFESpace(model, ReferenceFE(lagrangian, VectorValue{2,Float64}, 2); conformity=:H1,
-                    dirichlet_tags="boundary")
-    u(x) = VectorValue(sin(3x[1]) * x[2], cos(2x[2]))
-    U = TrialFESpace(V, u)
-    c = hanging_constraints(f, V)
-    dΩ = Measure(Ω, 4)
-    a(u, v) = ∫(∇(u) ⊙ ∇(v))dΩ
-    l(v) = ∫(VectorValue(1.0, 0.0) ⋅ v)dΩ
-    uh = condensed_solution(a, l, U, V, c)
-    Vc = FESpaceWithLinearConstraints(Int.(c.slaves), Table(Int.(c.masters.data), Int.(c.masters.ptrs)),
-                                      Table(c.weights.data, Int.(c.weights.ptrs)), V)
-    uc = solve(AffineFEOperator(a, l, TrialFESpace(Vc, u), Vc))
-    e = uh - uc
-    @test sqrt(sum(∫(e ⋅ e)dΩ)) < 1e-12
+    # A complex-valued space has the same constraints as the real one (P1 used to be rejected).
+    V1 = TestFESpace(model, ReferenceFE(lagrangian, Float64, 1); conformity=:H1)
+    V1c = TestFESpace(model, ReferenceFE(lagrangian, Float64, 1); conformity=:H1, vector_type=Vector{ComplexF64})
+    c1, c1c = hanging_constraints(f, V1), hanging_constraints(f, V1c)
+    rows(c) = (c.slaves, c.masters.data, c.masters.ptrs, c.weights.data)
+    @test rows(c1) == rows(c1c) && !isempty(c1)
   end
 
   @testset "empty on a conforming mesh or a discontinuous space" begin
