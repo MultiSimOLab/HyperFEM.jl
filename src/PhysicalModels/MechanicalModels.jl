@@ -887,10 +887,10 @@ struct HGO_4Fibers <: AnisoElastic
     c1, c2 = obj.c1, obj.c2
 
     Ψ(F, N1, N2, N3, N4) = begin
-      M1 = N1 / norm(N1)
-      M2 = N2 / norm(N2)
-      M3 = N3 / norm(N3)
-      M4 = N4 / norm(N4)
+      M1 = normalize(N1)
+      M2 = normalize(N2)
+      M3 = normalize(N3)
+      M4 = normalize(N4)
       c1[1] / (4 * c2[1]) * (exp(c2[1] * ((F * M1) ⋅ (F * M1) - 1.0)^2.0) - 1.0) +
       c1[2] / (4 * c2[2]) * (exp(c2[2] * ((F * M2) ⋅ (F * M2) - 1.0)^2.0) - 1.0) +
       c1[3] / (4 * c2[3]) * (exp(c2[3] * ((F * M3) ⋅ (F * M3) - 1.0)^2.0) - 1.0) +
@@ -898,10 +898,10 @@ struct HGO_4Fibers <: AnisoElastic
     end
 
     ∂Ψ∂F(F, N1, N2, N3, N4) = begin
-      M1 = N1 / norm(N1)
-      M2 = N2 / norm(N2)
-      M3 = N3 / norm(N3)
-      M4 = N4 / norm(N4)
+      M1 = normalize(N1)
+      M2 = normalize(N2)
+      M3 = normalize(N3)
+      M4 = normalize(N4)
       c1[1] * exp(c2[1] * ((F * M1) ⋅ (F * M1) - 1.0)^2.0) * ((F * M1) ⋅ (F * M1) - 1.0) * ((F * M1) ⊗ M1) +
       c1[2] * exp(c2[2] * ((F * M2) ⋅ (F * M2) - 1.0)^2.0) * ((F * M2) ⋅ (F * M2) - 1.0) * ((F * M2) ⊗ M2) +
       c1[3] * exp(c2[3] * ((F * M3) ⋅ (F * M3) - 1.0)^2.0) * ((F * M3) ⋅ (F * M3) - 1.0) * ((F * M3) ⊗ M3) +
@@ -909,10 +909,10 @@ struct HGO_4Fibers <: AnisoElastic
     end
 
     ∂Ψ2∂F∂F(F, N1, N2, N3, N4) = begin
-      M1 = N1 / norm(N1)
-      M2 = N2 / norm(N2)
-      M3 = N3 / norm(N3)
-      M4 = N4 / norm(N4)
+      M1 = normalize(N1)
+      M2 = normalize(N2)
+      M3 = normalize(N3)
+      M4 = normalize(N4)
       c1[1] * exp(c2[1] * ((F * M1) ⋅ (F * M1) - 1.0)^2.0) * ((4 * c2[1] * (((F * M1) ⋅ (F * M1) - 1.0)^2.0) + 2.0) * (((F * M1) ⊗ M1) ⊗ ((F * M1) ⊗ M1)) + ((F * M1) ⋅ (F * M1) - 1.0) * (I3D⊗ᵢₖʲˡ(M1 ⊗ M1))) +
       c1[2] * exp(c2[2] * ((F * M2) ⋅ (F * M2) - 1.0)^2.0) * ((4 * c2[2] * (((F * M2) ⋅ (F * M2) - 1.0)^2.0) + 2.0) * (((F * M2) ⊗ M2) ⊗ ((F * M2) ⊗ M2)) + ((F * M2) ⋅ (F * M2) - 1.0) * (I3D⊗ᵢₖʲˡ(M2 ⊗ M2))) +
       c1[3] * exp(c2[3] * ((F * M3) ⋅ (F * M3) - 1.0)^2.0) * ((4 * c2[3] * (((F * M3) ⋅ (F * M3) - 1.0)^2.0) + 2.0) * (((F * M3) ⊗ M3) ⊗ ((F * M3) ⊗ M3)) + ((F * M3) ⋅ (F * M3) - 1.0) * (I3D⊗ᵢₖʲˡ(M3 ⊗ M3))) +
@@ -936,17 +936,17 @@ struct HGO_1Fiber <: AnisoElastic
     c1, c2 = obj.c1, obj.c2
 
     Ψ(F, N1) = begin
-      M1 = N1 / norm(N1)
+      M1 = normalize(N1)
       c1 / (4 * c2) * (exp(c2 * ((F * M1) ⋅ (F * M1) - 1.0)^2.0) - 1.0)
     end
 
     ∂Ψ∂F(F, N1) = begin
-      M1 = N1 / norm(N1)
+      M1 = normalize(N1)
       c1 * exp(c2 * ((F * M1) ⋅ (F * M1) - 1.0)^2.0) * ((F * M1) ⋅ (F * M1) - 1.0) * ((F * M1) ⊗ M1)
     end
 
     ∂Ψ2∂F∂F(F, N1) = begin
-      M1 = N1 / norm(N1)
+      M1 = normalize(N1)
       c1 * exp(c2 * ((F * M1) ⋅ (F * M1) - 1.0)^2.0) * ((4 * c2 * (((F * M1) ⋅ (F * M1) - 1.0)^2.0) + 2.0) * (((F * M1) ⊗ M1) ⊗ ((F * M1) ⊗ M1)) + ((F * M1) ⋅ (F * M1) - 1.0) * (I3D⊗ᵢₖʲˡ(M1 ⊗ M1)))
     end
 

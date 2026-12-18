@@ -53,5 +53,5 @@ end
 
 # Projection of tangents onto {eigenvalues >= δ}: fast path (positive definite) and eigen-decomposition path (indefinite)
 regularize(C) = regularize_hessian(C, 1e-6)
-add_tensor_benchmark!(group["regularize hessian"], "definite", regularize, H ⋅² H' / 10000 + 𝕀3D)
-add_tensor_benchmark!(group["regularize hessian"], "indefinite", regularize, H + H')
+add_tensor_benchmark!(group["regularize hessian"], "definite", regularize, H ⋅² H'ᵏˡⁱʲ / 10000 + 𝕀3D)
+add_tensor_benchmark!(group["regularize hessian"], "indefinite", regularize, H + H'ᵏˡⁱʲ)
