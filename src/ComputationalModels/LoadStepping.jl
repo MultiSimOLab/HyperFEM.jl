@@ -105,6 +105,7 @@ function step!(m::StaticNonlinearModel, st::LoadStep, stepping::LoadStepping;
     Un === U || TrialFESpace!(Un, app_Un, load(Λ); stage=Λ)      # the same space is set at the target stage below
     Λ += ∆Λ
     TrialFESpace!(U, app_U, load(Λ); stage=Λ)
+    fill_slaves!(x, c.backend, U)       # constrained dofs (hanging nodes) at the conditions of the target stage
 
     res = with_neumann(m.res(Λ), m.neumann, load(Λ))
     jac = m.jac(Λ)
@@ -176,6 +177,7 @@ function solve!(m::StaticNonlinearModel;
 
         st = LoadStep(stepping)
         RestartState && fill!(x, zero(eltype(x)))     # not `x .*= 0`: a NaN of a diverged run would survive it
+        fill_slaves!(x, c.backend, U)                 # constrained dofs (hanging nodes) at the conditions of Λ = 0
         x⁻ .= x
 
         while !finished(st)

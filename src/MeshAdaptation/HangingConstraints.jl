@@ -57,6 +57,15 @@ function hanging_constraints(forest::MeshForest{R,S,NV}, V::SingleFieldFESpace) 
   DofConstraints(rows...)
 end
 
+"""
+    hanging_constraints(forest::MeshForest, V::MultiFieldFESpace) -> Tuple
+
+The constraints of every field of `V` (empty for a discontinuous field), in a tuple: the `constraints` of a
+multi-field model.
+"""
+hanging_constraints(forest::MeshForest, V::Gridap.MultiField.MultiFieldFESpace) =
+  Tuple(hanging_constraints(forest, Vf) for Vf in V.spaces)
+
 # The cells of the triangulation are the cells of the model, in the same order.
 function covers_model(triangulation, model)
   cells = get_glue(triangulation, Val(num_cell_dims(model))).tface_to_mface

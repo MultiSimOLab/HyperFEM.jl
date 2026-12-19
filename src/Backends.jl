@@ -54,6 +54,21 @@ backend_name(::LazyBackend) = :lazy
 backend_name(::CompiledBackend) = :compiled
 backend_name(b::AbstractBackend) = nameof(typeof(b))
 
+"""
+    ConstrainedBackend(backend, constraints, condensation)
+
+The backend of a model with constraints between dofs (hanging nodes, keyword `constraints` of the static drivers):
+`backend` assembles on the full space, and the system is condensed with the constraints. `constraints` is what the
+user gave (one object or a tuple per field); `condensation` the same in the numbering of the free dofs of the model.
+Built by the drivers, not by the user.
+"""
+struct ConstrainedBackend{B<:AbstractBackend,C,K} <: AbstractBackend
+  backend::B
+  constraints::C
+  condensation::K
+end
+backend_name(b::ConstrainedBackend) = backend_name(b.backend)
+
 "Error of a backend whose implementation is not loaded or does not cover `what`."
 not_available(b::AbstractBackend, what::String) =
     error("HyperFEM: backend :$(backend_name(b)) is not available for $what")
