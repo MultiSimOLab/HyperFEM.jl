@@ -85,17 +85,21 @@ m = StaticNonlinearModel(res, jac, U, V, bc; nls, constraints = c)
 x, flag = solve!(m; stepping = (nsteps = 10, maxbisec = 5))
 ```
 
-- Only the lazy backend (`backend = :lazy`) and HyperFEM's `NewtonRaphson`, which fills the slaves of every
-  increment. Any linear solver runs on the condensed matrix; preconditioners that use the near null space
-  (AMG, geometric multigrid) are not adapted to the slave rows yet.
+- Both backends: `:lazy` condenses Gridap's assembly in place; `:compiled` (`using HyperFEMKernels`) hands the
+  constraints to the kernel operators, which condense while assembling (assembled tangent only:
+  `CompiledBackend(jacobian = :matrixfree)` refuses constraints). They give the same system.
+- HyperFEM's `NewtonRaphson` only, which fills the slaves of every increment. Any linear solver runs on the
+  condensed matrix; preconditioners that use the near null space (AMG, geometric multigrid) are not adapted to the
+  slave rows yet.
 - Terms on a skeleton (jumps across interior faces) are rejected when their region is crossed by hanging faces:
   Gridap's skeleton does not contain them. Skeleton terms in a region without refinement are accepted. The forms
   (and the energy) are checked at Λ = 1: a skeleton term that only appears at other stages is not detected.
 - A `StaticLinearModel` with constraints solves its own linear forms (`solve!(m)`); `solve!(m, b)` and the functors
   (solve with the matrix, L2 projection) are not available yet, nor are `TransientModel`, `HarmonicModel`,
   `L2Projector` and the transfer between meshes. A `StaggeredModel` of constrained static models is not tested.
-- `HYPERFEM_CHECK_CONSTRAINTS=1` (environment) checks at every residual that the state satisfies the constraints:
-  for code that changes the state of a model by hand.
+- `HYPERFEM_CHECK_CONSTRAINTS=1` (environment) checks at every residual of the lazy backend that the state
+  satisfies the constraints: for code that changes the state of a model by hand. The compiled operators evaluate at
+  a filled copy of the state, so their residual does not depend on the slaves of `x`.
 
 ## Solvers for large problems
 

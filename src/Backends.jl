@@ -68,6 +68,7 @@ struct ConstrainedBackend{B<:AbstractBackend,C,K} <: AbstractBackend
   condensation::K
 end
 backend_name(b::ConstrainedBackend) = backend_name(b.backend)
+not_available(b::ConstrainedBackend, what::String) = not_available(b.backend, what)
 
 "Error of a backend whose implementation is not loaded or does not cover `what`."
 not_available(b::AbstractBackend, what::String) =
