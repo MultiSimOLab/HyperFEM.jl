@@ -45,6 +45,21 @@ or a tuple with one of them per field; the factor of a field whose model has an 
 `InjectivityLS` is cut so that the relaxed state does not invert elements. The post-processors of the inner
 models run inside every pass; output per accepted step belongs in the `post` of `solve!` (see [Output](output.md)).
 
+Internal variables of the coupled problem (a history, a damage driving force) are updated by the `state_updater` of
+the staggered model, once per accepted step, after `post`; the `state_updater` of an inner model runs in every pass,
+with the previous pass as `xh⁻`. The forms read the variables of the last accepted step:
+
+```julia
+H = CellState(0.0, dΩ)                                  # largest elastic energy density of the accepted steps
+drive(H, e) = max(H, ψ(e))                              # crack driving force
+res_d(Λ) = (d, w) -> ∫(Gc*ℓ*(∇(d)⋅∇(w)) + (Gc/ℓ)*d*w - 2*(drive∘(H, ε(uh⁺)))*(1 - d)*w)dΩ
+state_updater(xh, xh⁻) = update_state!((H, e) -> (true, drive(H, e)), H, ε(xh[1]))   # xh = (uh⁺, dh⁺)
+sm = StaggeredModel((m_u, m_d), (uh⁺, dh⁺), (uh⁻, dh⁻); state_updater, cell_states = H)
+```
+
+`xh` and `xh⁻` are the tuples of the states of the accepted step and of the previous accepted step. `cell_states`
+declares the states that an [`AdaptiveModel`](@ref) carries over a mesh change (see [Adaptive runs](@ref)).
+
 ## Fields of other problems: `Coupling`, `StageBlend` and `Transfer`
 
 A `Coupling(g)` prescribes on a boundary the state of another problem, `g(τ)` at the stage τ of the solver. The

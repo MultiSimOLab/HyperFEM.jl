@@ -2,6 +2,7 @@ using Gridap, Gridap.FESpaces, Gridap.CellData
 using HyperFEM
 using HyperFEM.DiscreteModeling.EvolutionFunctions
 using LinearAlgebra
+using Logging
 using Test
 
 # both backends, as the simulation tests (HYPERFEM_TEST_BACKENDS, default "lazy,compiled")
@@ -11,7 +12,7 @@ const ADAPTIVE_TEST_BACKENDS =
 
 adaptive_centres(model) = map(x -> sum(x) / length(x), get_cell_coordinates(model))
 adaptive_centres(m::HyperFEM.ComputationalModels.ComputationalModel) =
-  adaptive_centres(get_background_model(get_triangulation(get_state(m))))
+  adaptive_centres(get_background_model(get_triangulation((s = get_state(m); s isa Tuple ? s[1] : s))))
 function adaptive_forest(n=4)
   base = CartesianDiscreteModel((0, 1, 0, 1), (n, n))
   labels = get_face_labeling(base)
@@ -42,6 +43,55 @@ function adaptive_model(forest; backend, patch, order=2,
   StaticNonlinearModel(res, jac, U, V, bc; nls, xh=uh, xh⁻=unh, backend, state_updater, cell_states=ψ,
                        constraints=hanging_constraints(forest, V))
 end
+
+
+# Staggered displacement u / damage d on one forest (a phase-field-like coupling): the stiffness of u is degraded by
+# d, d is driven by the history H = max ψ(ε(u)) of the accepted steps. `patch`: u = τ uex on the whole boundary, a
+# solution at every stage with a uniform d. A counts the calls of the state updater; `du⁻` records ‖xh − xh⁻‖ of u.
+const STAG_λ, STAG_μ, STAG_Gc, STAG_ℓ = 1.0, 1.0, 1.0, 0.25
+stag_σ(e) = STAG_λ * tr(e) * one(e) + 2STAG_μ * e
+stag_ψ(e) = 0.5 * (e ⊙ stag_σ(e))
+stag_g(d) = (1 - d)^2 + 1e-3
+stag_drive(H, e) = max(H, stag_ψ(e))
+stag_dexact(τ) = (D = τ^2 * stag_ψ(0.5 * (ADAPTIVE_G + ADAPTIVE_G')); 2D / (STAG_Gc / STAG_ℓ + 2D))
+function staggered_model(forest; backend=:lazy, patch, du⁻=Float64[], fail=false)
+  model = discrete_model(forest)
+  Ω = Triangulation(model); dΩ = Measure(Ω, 4)
+  bc_u = patch ? BoundaryConditions(BoundaryCondition("boundary", adaptive_uex, ramp())) :
+                 BoundaryConditions(BoundaryCondition("bottom", [0.0, 0.0]),
+                                    BoundaryCondition("top", [0.05, 0.4], ramp()))
+  bc_d = NothingBC()
+  Vu = TestFESpace(model, ReferenceFE(lagrangian, VectorValue{2,Float64}, 1), bc_u, conformity=:H1)
+  Vd = TestFESpace(model, ReferenceFE(lagrangian, Float64, 1), bc_d, conformity=:H1)
+  Uu, Uu⁻ = TrialFESpace(Vu, bc_u, 0.0), TrialFESpace(Vu, bc_u, 0.0)
+  Ud, Ud⁻ = TrialFESpace(Vd, bc_d, 0.0), TrialFESpace(Vd, bc_d, 0.0)
+  uh⁺, uh⁻ = FEFunction(Uu, zero_free_values(Uu)), FEFunction(Uu⁻, zero_free_values(Uu⁻))
+  dh⁺, dh⁻ = FEFunction(Ud, zero_free_values(Ud)), FEFunction(Ud⁻, zero_free_values(Ud⁻))
+  H, A = CellState(0.0, dΩ), CellState(0.0, dΩ)
+  res_u(Λ) = (u, v) -> ∫((stag_g ∘ dh⁺) * (ε(v) ⊙ (stag_σ ∘ ε(u))))dΩ
+  jac_u(Λ) = (u, du, v) -> ∫((stag_g ∘ dh⁺) * (ε(v) ⊙ (stag_σ ∘ ε(du))))dΩ
+  res_d(Λ) = (d, w) -> ∫(STAG_Gc * STAG_ℓ * (∇(d) ⋅ ∇(w)) + (STAG_Gc / STAG_ℓ) * d * w -
+                         2 * (stag_drive ∘ (H, ε(uh⁺))) * (1 - d) * w)dΩ
+  jac_d(Λ) = (d, dd, w) -> ∫(STAG_Gc * STAG_ℓ * (∇(dd) ⋅ ∇(w)) +
+                             (STAG_Gc / STAG_ℓ + 2 * (stag_drive ∘ (H, ε(uh⁺)))) * dd * w)dΩ
+  newton() = fail ? NewtonRaphson(LUSolver(); maxiter=1, rtol=1e-30, atol=0.0, verbose=0) :
+                    NewtonRaphson(LUSolver(); maxiter=10, rtol=1e-11, atol=1e-12, verbose=0)
+  m_u = StaticNonlinearModel(res_u, jac_u, Uu, Vu, bc_u; nls=newton(), xh=uh⁺, backend,
+                             constraints=hanging_constraints(forest, Vu))
+  m_d = StaticNonlinearModel(res_d, jac_d, Ud, Vd, bc_d; nls=newton(), xh=dh⁺, backend,
+                             constraints=hanging_constraints(forest, Vd))
+  function state_updater(xh, xh⁻)
+    update_state!((h, e) -> (true, stag_drive(h, e)), H, ε(xh[1]))
+    update_state!((a, e) -> (true, a + 1.0), A, ε(xh[1]))
+    e = xh[1] - xh⁻[1]
+    push!(du⁻, sqrt(sum(∫(e ⋅ e)dΩ)))
+  end
+  StaggeredModel((m_u, m_d), (uh⁺, dh⁺), (uh⁻, dh⁻); state_updater, cell_states=(H, A))
+end
+const STAG_INNER = (stepping=(nsteps=1, maxbisec=0),)
+const STAG_LOOPS = (fixed=StaggeredStepping(nsteps=10, max_substeps=2),
+                    tol=StaggeredStepping(nsteps=10, max_substeps=40, coupling_tol=1e-10))
+adaptive_hanging(f) = (adapt_mesh!(f; refine=findall(x -> 0.3 < x[1] < 0.6, adaptive_centres(discrete_model(f)))); f)
 
 struct AdaptiveStop <: Exception end
 
@@ -195,6 +245,89 @@ struct AdaptiveStop <: Exception end
     @test flag == 1
     @test asked[] == 2 * 3                     # three changes per step, then the step is accepted
     @test sqrt(sum(∫(e ⋅ e)Measure(Ω, 4))) < 1e-10
+  end
+
+
+  @testset "staggered model: without mesh changes, the staggered solve" begin
+    for backend in ADAPTIVE_TEST_BACKENDS, (name, s) in pairs(STAG_LOOPS)
+      kw = (; stepping=s, kargsolve=(STAG_INNER, STAG_INNER), verbose=false)
+      m = staggered_model(adaptive_hanging(adaptive_forest(6)); backend, patch=false)
+      x, _ = solve!(m; kw...)
+      am = AdaptiveModel(f -> staggered_model(f; backend, patch=false), adaptive_hanging(adaptive_forest(6)))
+      xa, _ = solve!(am; adaptivity=(f, m, τ) -> nothing, kw...)
+      @test all(map(==, xa, x))
+      @test get_cell_states(am)[1].values == get_cell_states(m)[1].values
+    end
+  end
+
+  @testset "staggered model: patch test across mesh changes" begin
+    for backend in ADAPTIVE_TEST_BACKENDS, (name, s) in pairs(STAG_LOOPS), stabilize in (:step, :none)
+      backend === :compiled && (name, stabilize) != (:tol, :step) && continue
+      dir, du⁻ = mktempdir(), Float64[]
+      am = AdaptiveModel(f -> staggered_model(f; backend, patch=true, du⁻), adaptive_forest())
+      post = PostProcessor(am; filepath=dir, name="run") do p
+        uh, dh = get_state(p); Ω = get_triangulation(uh); τ = get_time(p); dΩ = Measure(Ω, 4)
+        write_step(p, Ω, "u" => uh, "d" => dh)
+        eu, ed = uh - CellField(x -> τ * adaptive_uex(x), Ω), dh - stag_dexact(τ)
+        (; err=max(sqrt(sum(∫(eu ⋅ eu)dΩ)), sqrt(sum(∫(ed * ed)dΩ))), cells=num_cells(Ω))
+      end
+      x, flag = solve!(am; post, adaptivity=MeshAdaptivity(patch_marks(); stabilize), stepping=s,
+                       kargsolve=(STAG_INNER, STAG_INNER), verbose=false)
+      @test flag == 1
+      h = get_history(post)
+      @test h.time ≈ 0.1:0.1:1.0 && maximum(h.err) < 1e-12
+      @test h.cells == (stabilize === :step ? [16, 16, 40, 40, 40, 34, 34, 34, 34, 34] :
+                                              [16, 16, 16, 40, 40, 40, 34, 34, 34, 34])
+      @test count(endswith(".vtu"), readdir(dir)) == 10
+      @test length(get_log(am).τ) == 10 && get_log(am).nattempts == (stabilize === :step ? 12 : 10)
+      H, A = get_cell_states(am)
+      ψG = stag_ψ(0.5 * (ADAPTIVE_G + ADAPTIVE_G'))
+      @test all(v -> isapprox(v, ψG; atol=1e-12), Iterators.flatten(H.values))
+      @test all(==(10.0), Iterators.flatten(A.values))         # one update per accepted step, carried over
+      # xh⁻ of the state updater is the previous accepted step: ‖xh − xh⁻‖ = Δτ ‖uex‖
+      ref = 0.1 * sqrt(sum(∫(x -> adaptive_uex(x) ⋅ adaptive_uex(x))Measure(Triangulation(discrete_model(am.mesh)), 4)))
+      @test length(du⁻) == 10 && all(v -> isapprox(v, ref; atol=1e-12), du⁻)
+    end
+  end
+
+  @testset "staggered model: the repeated step gives the solution on the new mesh" begin
+    # tolerance loop: the repeated step starts from the discarded converged state; fixed loop: from the last step
+    for (name, s) in pairs(STAG_LOOPS)
+      forest = adaptive_forest(6)
+      am = AdaptiveModel(f -> staggered_model(f; patch=false), forest)
+      once = Ref(false)
+      mark(f, m, τ) = once[] ? nothing : (once[] = true; (; refine=findall(x -> x[2] > 0.5, adaptive_centres(m))))
+      kw = (; stepping=s, kargsolve=(STAG_INNER, STAG_INNER), verbose=false)
+      x, flag = solve!(am; adaptivity=mark, kw...)
+      xr, _ = solve!(staggered_model(forest; patch=false); kw...)
+      @test flag == 1 && get_log(am).nattempts == 11
+      @test all(map((a, b) -> isapprox(a, b; rtol=1e-12), x, xr))
+    end
+  end
+
+  @testset "staggered model: no update of the history in rejected or discarded attempts" begin
+    s = StaggeredStepping(nsteps=2, max_substeps=6, coupling_tol=1e-10, maxbisec=6, grow=2.0, easy=6)
+    am = AdaptiveModel(f -> staggered_model(f; patch=false), adaptive_forest(6))
+    changed = Ref(false)
+    top_half(m) = (; refine=findall(x -> x[2] > 0.5, adaptive_centres(m)))
+    mark(f, m, τ) = (τ > 0.4 && !changed[]) ? (changed[] = true; top_half(m)) : nothing
+    with_logger(NullLogger()) do
+      solve!(am; adaptivity=mark, stepping=s, kargsolve=(STAG_INNER, STAG_INNER), verbose=false)
+    end
+    log = get_log(am)
+    @test changed[] && log.nbisect_total > 0
+    @test all(==(length(log.τ)), Iterators.flatten(get_cell_states(am)[2].values))
+  end
+
+  @testset "staggered model: no marks after a failed step of the fixed loop" begin
+    for stabilize in (:step, :none)
+      asked = Ref(0)
+      am = AdaptiveModel(f -> staggered_model(f; patch=false, fail=true), adaptive_forest())
+      _, flag = solve!(am; adaptivity=MeshAdaptivity((f, m, τ) -> (asked[] += 1; nothing); stabilize),
+                       stepping=StaggeredStepping(nsteps=3, max_substeps=1), kargsolve=(STAG_INNER, STAG_INNER),
+                       verbose=false)
+      @test flag == 0 && asked[] == 0
+    end
   end
 
 end
