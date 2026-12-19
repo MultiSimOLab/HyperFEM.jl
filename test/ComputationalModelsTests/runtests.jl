@@ -41,6 +41,10 @@ using Test
   end
 
   @time begin
+    include("AdaptiveModelsTests.jl")
+  end
+
+  @time begin
     include("StaggeredModelTests.jl")
   end
 

@@ -249,15 +249,17 @@ projection_setup!(c, x) = numerical_setup!(c.ns, c.A)
 """
     StaticNonlinearModel(res, jac, U, V, dirichlet; nls, xh, xh⁻, neumann=nothing, backend=:lazy,
                          injectivity=nothing, energy=nothing, tangent_switch=nothing, state_updater=nothing,
-                         physics=nothing, t_end=nothing, constraints=nothing)
+                         physics=nothing, t_end=nothing, constraints=nothing, cell_states=nothing)
 
 Incremental nonlinear model: `res(Λ)` and `jac(Λ)` are the forms at the stage Λ, `dirichlet` the
 `BoundaryConditions` of `U` and `neumann` the [`NeumannConditions`](@ref) added at the load of every step.
 `backend` (`:lazy`, `:compiled` or an [`AbstractBackend`](@ref)) evaluates and assembles the forms; `injectivity`,
 `energy` and `tangent_switch` are hooks of the Newton solver; `state_updater(xh, xh⁻)` updates the physics after
 every converged step; `physics` with `t_end` receives `update_time_step!(physics, t_end ΔΛ)` before every attempt;
-`constraints` (`hanging_constraints`) keep the state conforming on meshes with hanging nodes. See
-[The static model](@ref) and [Meshes with hanging nodes](@ref).
+`constraints` (`hanging_constraints`) keep the state conforming on meshes with hanging nodes; `cell_states` (a state
+at quadrature points, a tuple of them or `nothing`) names the states that an [`AdaptiveModel`](@ref) carries to the
+new mesh (see [`get_cell_states`](@ref)). See [The static model](@ref), [Meshes with hanging nodes](@ref) and
+[Adaptive runs](@ref).
 """
 struct StaticNonlinearModel{A,B,C,D,E,F,G,H} <: ComputationalModel
     res::A
@@ -283,7 +285,8 @@ struct StaticNonlinearModel{A,B,C,D,E,F,G,H} <: ComputationalModel
         state_updater=nothing,
         physics=nothing,
         t_end=nothing,
-        constraints=nothing)
+        constraints=nothing,
+        cell_states=nothing)
 
         t_end = _loading_time(physics, t_end)
         ∆U = TrialFESpace(U, dirbc, 0.0)
@@ -297,7 +300,7 @@ struct StaticNonlinearModel{A,B,C,D,E,F,G,H} <: ComputationalModel
         x = get_free_dof_values(xh)
         x⁻ = get_free_dof_values(xh⁻)
         hooks = (injectivity=_injectivity_hook(injectivity), energy=energy, tangent_switch=tangent_switch,
-                 state_updater=state_updater, states=(xh, xh⁻), physics=physics, t_end=t_end)
+                 state_updater=state_updater, states=(xh, xh⁻), physics=physics, t_end=t_end, cell_states=cell_states)
         _res = with_neumann(res(1.0), neumann, 1.0)
         _jac = jac(1.0)
         bk = constrained(as_backend(backend), constraints, U, V)
@@ -391,6 +394,15 @@ injectivity_function(::AbstractBackend, inj, U, V, store) =
 get_state(m::StaticNonlinearModel) = FEFunction(get_trial_space(m), m.caches.x)
 get_measure(m::StaticNonlinearModel) = m.res.dΩ
 get_spaces(m::StaticNonlinearModel) = m.spaces
+
+"""
+    get_cell_states(m) -> states
+
+The states at quadrature points declared with `cell_states = …` when `m` was built (`nothing` if none): those that an
+[`AdaptiveModel`](@ref) transfers to the new mesh. For an `AdaptiveModel`, those of its current model.
+"""
+get_cell_states(::ComputationalModel) = nothing
+get_cell_states(m::StaticNonlinearModel) = m.hooks.cell_states
 get_applicators(m::StaticNonlinearModel) = m.applicators
 get_assemblers(m::StaticNonlinearModel) = m.caches.assem
 

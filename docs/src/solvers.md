@@ -123,6 +123,89 @@ result is piecewise constant and first order: every new value is an old value, s
 hold, but the state is not in equilibrium with the transferred field, and coarsening loses history (a maximum over
 the children is not kept). The measures may be on a subdomain selected by tag and have different degrees.
 
+## Adaptive runs
+
+An [`AdaptiveModel`](@ref) runs the load loop on a mesh that changes during the run (adaptive mesh refinement, AMR).
+The problem is written as a function of the mesh, `amr_setup(forest)`: the script of a fixed mesh, inside a function,
+returning the model. At a mesh change the driver calls it again on the new mesh and carries over the state of the
+run: the last accepted state, the stage Λ and the increment, and the states at quadrature points declared with
+`cell_states`. The Dirichlet values are evaluated again on the new mesh.
+
+```julia
+forest = MeshForest(GmshDiscreteModel("plate_with_hole.msh"))
+# material, conditions bc, Newton solver nls… as on a fixed mesh
+
+m = AdaptiveModel(forest) do forest                     # the model on the current mesh
+  model = discrete_model(forest)
+  Ω  = Triangulation(model)
+  dΩ = Measure(Ω, 4)
+  V  = TestFESpace(model, reffe, bc, conformity = :H1)
+  U, Un = TrialFESpace(V, bc, 0.0), TrialFESpace(V, bc, 0.0)
+  uh, unh = FEFunction(U, zero_free_values(U)), FEFunction(Un, zero_free_values(Un))
+  ψmax = CellState(0.0, dΩ)                             # history: largest energy density seen at each point
+  state_updater(uh, unh) = update_state!((h, ψ) -> (true, max(h, ψ)), ψmax, energy_density(uh))
+  res(Λ) = (u, v) -> residual(material, k, u, v, dΩ)
+  jac(Λ) = (u, du, v) -> jacobian(material, k, u, du, v, dΩ)
+  StaticNonlinearModel(res, jac, U, V, bc; nls, xh = uh, xh⁻ = unh, state_updater,
+                       cell_states = ψmax, constraints = hanging_constraints(forest, V))
+end
+
+post = PostProcessor(m; filepath = "results", name = "plate") do p
+  uh = get_state(p)                                     # the state on the current mesh
+  Ω  = get_triangulation(uh)
+  write_step(p, Ω, "u" => uh)
+  (; cells = num_cells(Ω), energy = sum(∫(energy_density(uh))Measure(Ω, 4)))
+end
+
+function mark_cells(forest, m, Λ)                       # the marking: the user's decision
+  uh = get_state(m)
+  dΩ = Measure(get_triangulation(uh), 4)
+  ψ  = get_array(∫(energy_density(uh))dΩ) ./ get_array(∫(1.0)dΩ)    # mean energy density of each cell
+  level = cell_level(forest)
+  (; refine = findall(i -> ψ[i] > 0.5maximum(ψ) && level[i] < 3, eachindex(ψ)))
+end
+
+x, flag = solve!(m; post, adaptivity = mark_cells, stepping = (nsteps = 20,), ProjectDirichlet = true)
+uh = get_state(m)                                       # the solution on the final mesh
+```
+
+`mark_cells(forest, m, Λ)` is called when a step has converged, with the model of the current mesh at the stage of
+the step, and returns `nothing` or the cells to refine and to coarsen; HyperFEM gives no indicator. What follows a
+mesh change is set by `adaptivity = MeshAdaptivity(mark_cells; stabilize, maxchanges)`:
+
+- `stabilize = :step` (the default, the predictor–corrector of adaptive phase-field fracture): the converged step is
+  not accepted; it is solved again on the new mesh, and `mark_cells` is asked again, until it marks nothing. The
+  repeated attempt starts from the converged solution carried to the new mesh (exact after refinement) when the path
+  from the last accepted state to it keeps the injectivity bound of the line search (`InjectivityLS`); otherwise from
+  the last accepted state, with the Dirichlet projection. Every accepted step is a solution on the mesh it is written
+  on, and the states at quadrature points are updated once per step, on that mesh.
+- `stabilize = :none`: the step is accepted on the old mesh and the next one starts on the new mesh from the carried
+  state, which is not in equilibrium there. Cheaper; with a history that only grows (damage, plastic strain) the
+  error of the step on the coarse mesh stays in the history.
+- `maxchanges` (10) is a safety limit on the mesh changes between two accepted steps; the limit of the refinement
+  level belongs in the marking. The mesh is not adapted before the first step: refine it by hand before `solve!`
+  where it must be fine from the start.
+
+Rules of the function and of the run:
+
+- Everything that depends on the mesh is built inside the function (spaces, measures, states, forms, Neumann terms,
+  the `injectivity` measure, the `state_updater`); the function uses its argument, not an outer variable. The keyword
+  hooks of `solve!` (`presolver`, `on_bisection`, `on_converged`) must not capture objects of a mesh.
+- Declare in `cell_states` every state the `state_updater` changes: an undeclared state starts again from its initial
+  value at every mesh change (a warning says so). [`get_cell_states`](@ref) gives them, for the marking or the post.
+- The transferred states are piecewise constant (see [Fields after an adaptation](@ref)): coarsening then refining
+  loses history, so the marking needs a margin between the two thresholds, and should not coarsen where a history
+  is active.
+- The adaptive model owns the forest: change it only through `solve!` (a forest changed by hand is an error at the
+  next `solve!`). After the run the forest is the final mesh. Objects taken from the model before the run (spaces,
+  states) belong to an older mesh: ask the model again.
+- Build the post-processor on the adaptive model; it writes one VTU file per step, on the mesh of the step, in one
+  collection. VTKHDF files hold one mesh and are not available in an adaptive run.
+- Build the Newton solver outside the function, so that its log covers the whole run. A refined Gmsh mesh keeps the
+  boundary of the base mesh (new vertices are midpoints).
+- Adaptive runs are available for `StaticNonlinearModel`; without `adaptivity`, `solve!(m)` is the solve of the
+  current model.
+
 ## Solvers for large problems
 
 `NewtonRaphson` accepts any Gridap `LinearSolver`. Beyond ~100k degrees of freedom in 3D the LU factorisation

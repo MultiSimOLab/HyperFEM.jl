@@ -78,7 +78,7 @@ that stage and the halved increment. Returns whether the attempt converged. `pre
 """
 function step!(m::StaticNonlinearModel, st::LoadStep, stepping::LoadStepping;
     ProjectDirichlet::Bool=false, load=identity, post=_NO_POST, presolver=nothing, on_bisection=nothing,
-    on_converged=nothing)
+    on_converged=nothing, _accept=nothing)
 
     U, V, ∆U, Un = m.spaces
     app_U, _, app_Un = m.applicators
@@ -116,9 +116,19 @@ function step!(m::StaticNonlinearModel, st::LoadStep, stepping::LoadStepping;
     Algebra.solve!(x, nls, model_operator(m, op, Λ, load(Λ)), nls_cache)
     ok = nls_converged(nls)
     # growth of the increment after an easy step (grow = 1: never; shared with the time stepping)
+    neasy⁻ = st.neasy
     ∆Λnext, neasy = counted_growth(stepping.grow, stepping.easy, stepping.neasy, st.neasy, ∆Λ, stepping.ΔΛmax, ok, nls_iterations(nls))
     st.neasy = neasy
     step_line(verbose, nls, st.nsteps + 1, Λ, ∆Λ, ok, time() - t_step, ∆Λnext > ∆Λ)
+    if ok && _accept !== nothing && !_accept(Λ)
+        # internal (adaptive runs): the converged attempt is discarded, without a bisection. The state and the
+        # Dirichlet values of U go back to the last converged step; the next attempt aims at the same stage
+        st.neasy = neasy⁻
+        x .= x⁻
+        TrialFESpace!(U, app_U, load(st.Λ); stage=st.Λ)
+        st.ΔΛ = ∆Λ
+        return false
+    end
     if ok
         st.nsteps += 1
         st.nbisect = 0
@@ -166,19 +176,11 @@ function solve!(m::StaticNonlinearModel;
     reset!(post)
     try
         flagconv = 1 # convergence flag 0 (max bisections) 1 (max steps)
-        U = m.spaces[1]
-        app_U = m.applicators[1]
-        TrialFESpace!(U, app_U, load(0.0); stage=0.0)
         c = m.caches
-        nls, x, x⁻ = c.nls, c.x, c.x⁻
+        nls, x = c.nls, c.x
         verbose = nls_verbosity(nls)
-        nls_reset!(nls)
         t_run = time()
-
-        st = LoadStep(stepping)
-        RestartState && fill!(x, zero(eltype(x)))     # not `x .*= 0`: a NaN of a diverged run would survive it
-        fill_slaves!(x, c.backend, U)                 # constrained dofs (hanging nodes) at the conditions of Λ = 0
-        x⁻ .= x
+        st = _start_run!(m, stepping, RestartState, load)
 
         while !finished(st)
             step!(m, st, stepping; ProjectDirichlet, load, post, presolver, on_bisection, on_converged)
@@ -196,4 +198,16 @@ function solve!(m::StaticNonlinearModel;
     finally
         _close_writers(post; quiet=true)     # on failure or interruption (no-op after vtk_save)
     end
+end
+
+# Start of a run of the static driver at Λ = 0 (shared by `solve!` and the adaptive loop)
+function _start_run!(m::StaticNonlinearModel, stepping::LoadStepping, RestartState::Bool, load)
+    U = m.spaces[1]
+    TrialFESpace!(U, m.applicators[1], load(0.0); stage=0.0)
+    c = m.caches
+    nls_reset!(c.nls)
+    RestartState && fill!(c.x, zero(eltype(c.x)))  # not `x .*= 0`: a NaN of a diverged run would survive it
+    fill_slaves!(c.x, c.backend, U)                # constrained dofs (hanging nodes) at the conditions of Λ = 0
+    c.x⁻ .= c.x
+    return LoadStep(stepping)
 end

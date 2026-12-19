@@ -85,6 +85,10 @@ include("StaggeredModel.jl")
 include("TimeSchemes.jl")
 include("TransientModel.jl")
 include("HarmonicModel.jl")
+include("AdaptiveModels.jl")
+export AdaptiveModel
+export MeshAdaptivity
+export get_cell_states
 export HarmonicModel
 export sweep!
 export get_matrix

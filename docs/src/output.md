@@ -153,3 +153,12 @@ solve!(staggered_model; stepping, kargsolve, post)
 
 The post-processors of the inner models run in every pass, also in the passes of a rejected step: they are not
 the place for output per step.
+
+## Output of adaptive runs
+
+In a run of an [`AdaptiveModel`](@ref) the mesh changes between steps. Build the post-processor once, on the adaptive
+model, and read the mesh of the step from the state: `uh = get_state(post)`, `Ω = get_triangulation(uh)`. At a mesh
+change the writers of the old mesh are closed and `write_step` opens them on the new one, so every step is written
+on its own mesh, in one collection, with the history and the step numbers continuous. Measures of the callback are
+built from `Ω` at every written step (cheap). VTKHDF (one file, one mesh) is not available in an adaptive run. See
+[Adaptive runs](@ref).
