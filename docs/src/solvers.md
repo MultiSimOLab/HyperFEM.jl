@@ -86,8 +86,9 @@ x, flag = solve!(m; stepping = (nsteps = 10, maxbisec = 5))
 ```
 
 - Both backends: `:lazy` condenses Gridap's assembly in place; `:compiled` (`using HyperFEMKernels`) hands the
-  constraints to the kernel operators, which condense while assembling (assembled tangent only:
-  `CompiledBackend(jacobian = :matrixfree)` refuses constraints). They give the same system.
+  constraints to the kernel operators, which condense while assembling. They give the same system. A
+  `StaticNonlinearModel` with `CompiledBackend(jacobian = :matrixfree)` refuses constraints (the Newton needs the
+  assembled tangent); the linear drivers always assemble.
 - HyperFEM's `NewtonRaphson` only, which fills the slaves of every increment. Any linear solver runs on the
   condensed matrix; preconditioners that use the near null space (AMG, geometric multigrid) are not adapted to the
   slave rows yet.

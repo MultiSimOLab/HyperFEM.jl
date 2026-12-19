@@ -8,7 +8,8 @@ const CMc = HyperFEM.ComputationalModels
 
 # both backends, as the simulation tests (HYPERFEM_TEST_BACKENDS, default "lazy,compiled"); :compiled is compared
 # with :lazy where it runs
-const CONSTRAINT_TEST_BACKENDS = Tuple(Symbol.(strip.(split(get(ENV, "HYPERFEM_TEST_BACKENDS", "lazy,compiled"), ","))))
+const CONSTRAINT_TEST_BACKENDS =
+  Tuple(Symbol.(strip.(split(get(ENV, "HYPERFEM_TEST_BACKENDS", "lazy,compiled"), ","))))
 :compiled in CONSTRAINT_TEST_BACKENDS && @eval using HyperFEMKernels
 same(x, y; rtol) = norm(x - y, Inf) <= rtol * max(1.0, norm(y, Inf))
 
@@ -128,7 +129,7 @@ l2(e, dΩ) = sqrt(sum(∫(e ⋅ e)dΩ))
       end
     end
     for case in 1:3
-      haskey(xs, (:compiled, case)) && @test same(xs[(:compiled, case)], xs[(:lazy, case)]; rtol=1e-10)
+      length(CONSTRAINT_TEST_BACKENDS) == 2 && @test same(xs[(:compiled, case)], xs[(:lazy, case)]; rtol=1e-10)
     end
   end
 
