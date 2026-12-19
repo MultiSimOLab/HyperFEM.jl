@@ -46,7 +46,8 @@ function _check_change(change, trian_old, trian_new, caller="Transfer")
   ξ = Gridap.ReferenceFEs.get_vertex_coordinates(polytope)
   shapes = Gridap.ReferenceFEs.get_shapefuns(Gridap.ReferenceFEs.LagrangianRefFE(Float64, polytope, 1))
   weights = [evaluate(shapes, map(m, ξ)) for m in change.maps]          # per map: fine vertex × coarse vertex
-  xo, xn = get_cell_coordinates(trian_old), get_cell_coordinates(trian_new)
+  # the coordinates materialised: indexing Gridap's lazy arrays allocates at every cell
+  xo, xn = collect(get_cell_coordinates(trian_old)), collect(get_cell_coordinates(trian_new))
   cell = _first_mismatch(change, weights, xo, xn)
   cell == 0 || throw(ArgumentError("HyperFEM: $caller: the MeshChange does not relate the two meshes (new cell " *
                                    "$cell)"))

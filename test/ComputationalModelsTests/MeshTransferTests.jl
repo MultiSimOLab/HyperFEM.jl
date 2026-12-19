@@ -113,12 +113,12 @@ end
 
 @testset "QuadratureTransfer ($shape)" for shape in (:quad, :tri)
   forest = transfer_forest(shape)
-  dΩo = Measure(Triangulation(discrete_model(forest)), 4)
+  dΩo = Measure(Triangulation(discrete_model(forest)), 2)      # degrees 2 and 6: different points old and new
   old = numbered_states(dΩo)
   # coarsen the left half and refine a patch on the right in one call
   c = transfer_centres(forest)
   change = adapt_mesh!(forest; coarsen=findall(x -> x[1] < 0.5, c), refine=findall(x -> x[1] > 0.75 && x[2] > 0.5, c))
-  dΩn = Measure(Triangulation(discrete_model(forest)), 4)
+  dΩn = Measure(Triangulation(discrete_model(forest)), 6)
   new = (CellState(-1.0, dΩn), CellState(VectorValue(-1.0, -1.0), dΩn))
   Q = QuadratureTransfer(dΩo, dΩn, change)
   @test transfer!(new, Q, old) === new
@@ -129,12 +129,13 @@ end
   # every new value comes from an old cell of the relation, at one of its points
   @test all(cell -> all(in(olds(cell)), num.values[cell]), eachindex(lcs))
   @test all(cell -> all(v -> any(o -> v in old[2].values[o], olds(cell)), pos.values[cell]), eachindex(lcs))
-  # equal and refined quadrilaterals: the nearest old point (reference and physical distances agree here)
+  # quadrilaterals: the nearest old point of the relation (reference and physical distances agree here), also in
+  # coarsened cells
   function nearest_taken(cell)
-    o = old[2].values[only(olds(cell))]
+    o = reduce(vcat, old[2].values[olds(cell)])
     all(q -> norm(pos.values[cell][q] - xn[cell][q]) ≈ minimum(p -> norm(p - xn[cell][q]), o), eachindex(xn[cell]))
   end
-  shape === :quad && @test all(nearest_taken, findall(>=(0), lcs))
+  shape === :quad && @test all(nearest_taken, eachindex(lcs))
   if :compiled in QUADRATURE_TEST_BACKENDS
     knew = KernelState(new[2])
     transfer!(knew, Q, KernelState(old[2]))
@@ -142,27 +143,31 @@ end
   end
 end
 
-@testset "QuadratureTransfer: refine and coarsen back, tagged subdomain" begin
+@testset "QuadratureTransfer: refine and coarsen back, tagged subdomain ($shape)" for shape in (:quad, :tri)
   base = CartesianDiscreteModel((0, 1, 0, 1), (4, 4))
+  shape === :tri && (base = simplexify(base))
   add_tag_from_vertex_filter!(get_face_labeling(base), "left", base, x -> x[1] <= 0.5)
   forest = MeshForest(base)
   model = discrete_model(forest)
   dΩ0, dΩ0l = Measure(Triangulation(model), 4), Measure(Triangulation(model; tags="left"), 4)
-  num0, _ = numbered_states(dΩ0)
+  num0, pos0 = numbered_states(dΩ0)
   numl, _ = numbered_states(dΩ0l)
   change = adapt_mesh!(forest; refine=findall(x -> 0.25 < x[1] < 0.75, transfer_centres(forest)))
   model1 = discrete_model(forest)
   dΩ1, dΩ1l = Measure(Triangulation(model1), 4), Measure(Triangulation(model1; tags="left"), 4)
-  num1, num1l = CellState(0.0, dΩ1), CellState(0.0, dΩ1l)
-  transfer!(num1, QuadratureTransfer(dΩ0, dΩ1, change), num0)
+  num1, num1l, pos1 = CellState(0.0, dΩ1), CellState(0.0, dΩ1l), CellState(VectorValue(0.0, 0.0), dΩ1)
+  transfer!((num1, pos1), QuadratureTransfer(dΩ0, dΩ1, change), (num0, pos0))
   transfer!(num1l, QuadratureTransfer(dΩ0l, dΩ1l, change), numl)
   # on the subdomain: the transfer of the restriction is the restriction of the transfer (old numbers translated)
   cells0 = Gridap.Geometry.get_glue(Triangulation(model; tags="left"), Val(2)).tface_to_mface
   cells1 = Gridap.Geometry.get_glue(Triangulation(model1; tags="left"), Val(2)).tface_to_mface
   @test [cells0[Int.(v)] for v in num1l.values] == [num1.values[c] for c in cells1]
   change = adapt_mesh!(forest; coarsen=findall(x -> 0.25 < x[1] < 0.75, transfer_centres(forest)))
-  dΩ2 = Measure(Triangulation(discrete_model(forest)), 4)
-  num2 = CellState(0.0, dΩ2)
-  transfer!(num2, QuadratureTransfer(dΩ1, dΩ2, change), num1)
-  @test num2.values == num0.values
+  model2 = discrete_model(forest)
+  dΩ2, dΩ2l = Measure(Triangulation(model2), 4), Measure(Triangulation(model2; tags="left"), 4)
+  num2, pos2, num2l = CellState(0.0, dΩ2), CellState(VectorValue(0.0, 0.0), dΩ2), CellState(0.0, dΩ2l)
+  transfer!((num2, pos2), QuadratureTransfer(dΩ1, dΩ2, change), (num1, pos1))
+  transfer!(num2l, QuadratureTransfer(dΩ1l, dΩ2l, change), num1l)
+  # back on the same mesh: the same states, also the position of every point and on the subdomain
+  @test num2.values == num0.values && pos2.values == pos0.values && num2l.values == numl.values
 end

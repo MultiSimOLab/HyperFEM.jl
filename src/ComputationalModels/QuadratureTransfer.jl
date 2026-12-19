@@ -140,8 +140,10 @@ function _gather_states!(new::Vector{<:Vector}, Q::QuadratureTransfer, old::Vect
   new
 end
 
-_cell_values(s::CellState{T}) where {T} = s.values isa Vector{Vector{T}} ? s.values :
-  throw(ArgumentError("HyperFEM: transfer!: unsupported CellState storage $(typeof(s.values))"))
+function _cell_values(s::CellState{T}) where {T}
+  v = s.values                                              # an abstract field of Gridap's CellState: read once
+  v isa Vector{Vector{T}} ? v : throw(ArgumentError("HyperFEM: transfer!: unsupported CellState storage $(typeof(v))"))
+end
 
 """
     transfer!(new_state, Q::QuadratureTransfer, old_state) -> new_state
@@ -154,7 +156,7 @@ function transfer!(new::CellState, Q::QuadratureTransfer, old::CellState)
   new
 end
 function transfer!(new::NTuple{N,Any}, Q::QuadratureTransfer, old::NTuple{N,Any}) where {N}
-  foreach((n, o) -> transfer!(n, Q, o), new, old)
+  map((n, o) -> transfer!(n, Q, o), new, old)
   new
 end
 transfer!(::Nothing, ::QuadratureTransfer, ::Nothing) = nothing
