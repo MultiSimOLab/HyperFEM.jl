@@ -114,6 +114,15 @@ new nodes are old nodes); the Dirichlet dofs of `U_new` keep the values of the s
 constraints of its mesh, and after coarsening the slaves of the result must be filled before use (the drivers do it
 at the start of `solve!`). A discontinuous field cannot be transferred to coarsened cells yet.
 
+`QuadratureTransfer(dΩ_old, dΩ_new, change)` does the same for states at quadrature points (`CellState`,
+`KernelState`, a tuple of them as `CellState(model, dΩ)` returns for several viscous branches):
+`transfer!(new_state, Q, old_state)` fills a state built on the new measure. Each new point takes the state of the
+nearest old point, in the reference coordinates of the coarser cell, of the old cell it lies in; a point on the
+boundary between children takes the first child, so with few points a coarsened cell does not read every child. The
+result is piecewise constant and first order: every new value is an old value, so pointwise constraints of the state
+hold, but the state is not in equilibrium with the transferred field, and coarsening loses history (a maximum over
+the children is not kept). The measures may be on a subdomain selected by tag and have different degrees.
+
 ## Solvers for large problems
 
 `NewtonRaphson` accepts any Gridap `LinearSolver`. Beyond ~100k degrees of freedom in 3D the LU factorisation

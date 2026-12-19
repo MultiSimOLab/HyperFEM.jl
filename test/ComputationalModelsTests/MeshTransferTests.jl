@@ -95,3 +95,74 @@ filled(x, c, U, V) = CMt.fill_slaves!(x, CMt.Condensation(c, U, V), U)
     @test norm(y - get_free_dof_values(interpolate([transfer_u(2), pfun], U2)), Inf) <= 1e-12
   end
 end
+
+const QUADRATURE_TEST_BACKENDS =
+  Tuple(Symbol.(strip.(split(get(ENV, "HYPERFEM_TEST_BACKENDS", "lazy,compiled"), ","))))
+:compiled in QUADRATURE_TEST_BACKENDS && @eval using HyperFEMKernels
+
+# States at quadrature points: the old state holds the old cell number and the physical position of its point
+function numbered_states(dΩ)
+  x = get_cell_points(dΩ).cell_phys_point
+  num, pos = CellState(0.0, dΩ), CellState(VectorValue(0.0, 0.0), dΩ)
+  for c in eachindex(num.values)
+    num.values[c] .= c
+    pos.values[c] .= x[c]
+  end
+  num, pos
+end
+
+@testset "QuadratureTransfer ($shape)" for shape in (:quad, :tri)
+  forest = transfer_forest(shape)
+  dΩo = Measure(Triangulation(discrete_model(forest)), 4)
+  old = numbered_states(dΩo)
+  # coarsen the left half and refine a patch on the right in one call
+  c = transfer_centres(forest)
+  change = adapt_mesh!(forest; coarsen=findall(x -> x[1] < 0.5, c), refine=findall(x -> x[1] > 0.75 && x[2] > 0.5, c))
+  dΩn = Measure(Triangulation(discrete_model(forest)), 4)
+  new = (CellState(-1.0, dΩn), CellState(VectorValue(-1.0, -1.0), dΩn))
+  Q = QuadratureTransfer(dΩo, dΩn, change)
+  @test transfer!(new, Q, old) === new
+  num, pos = new
+  ptrs, data, lcs = change.old_cells.ptrs, change.old_cells.data, change.level_change
+  xn = get_cell_points(dΩn).cell_phys_point
+  olds(cell) = data[ptrs[cell]:ptrs[cell+1]-1]
+  # every new value comes from an old cell of the relation, at one of its points
+  @test all(cell -> all(in(olds(cell)), num.values[cell]), eachindex(lcs))
+  @test all(cell -> all(v -> any(o -> v in old[2].values[o], olds(cell)), pos.values[cell]), eachindex(lcs))
+  # equal and refined quadrilaterals: the nearest old point (reference and physical distances agree here)
+  function nearest_taken(cell)
+    o = old[2].values[only(olds(cell))]
+    all(q -> norm(pos.values[cell][q] - xn[cell][q]) ≈ minimum(p -> norm(p - xn[cell][q]), o), eachindex(xn[cell]))
+  end
+  shape === :quad && @test all(nearest_taken, findall(>=(0), lcs))
+  if :compiled in QUADRATURE_TEST_BACKENDS
+    knew = KernelState(new[2])
+    transfer!(knew, Q, KernelState(old[2]))
+    @test knew.values == reduce(hcat, pos.values)
+  end
+end
+
+@testset "QuadratureTransfer: refine and coarsen back, tagged subdomain" begin
+  base = CartesianDiscreteModel((0, 1, 0, 1), (4, 4))
+  add_tag_from_vertex_filter!(get_face_labeling(base), "left", base, x -> x[1] <= 0.5)
+  forest = MeshForest(base)
+  model = discrete_model(forest)
+  dΩ0, dΩ0l = Measure(Triangulation(model), 4), Measure(Triangulation(model; tags="left"), 4)
+  num0, _ = numbered_states(dΩ0)
+  numl, _ = numbered_states(dΩ0l)
+  change = adapt_mesh!(forest; refine=findall(x -> 0.25 < x[1] < 0.75, transfer_centres(forest)))
+  model1 = discrete_model(forest)
+  dΩ1, dΩ1l = Measure(Triangulation(model1), 4), Measure(Triangulation(model1; tags="left"), 4)
+  num1, num1l = CellState(0.0, dΩ1), CellState(0.0, dΩ1l)
+  transfer!(num1, QuadratureTransfer(dΩ0, dΩ1, change), num0)
+  transfer!(num1l, QuadratureTransfer(dΩ0l, dΩ1l, change), numl)
+  # on the subdomain: the transfer of the restriction is the restriction of the transfer (old numbers translated)
+  cells0 = Gridap.Geometry.get_glue(Triangulation(model; tags="left"), Val(2)).tface_to_mface
+  cells1 = Gridap.Geometry.get_glue(Triangulation(model1; tags="left"), Val(2)).tface_to_mface
+  @test [cells0[Int.(v)] for v in num1l.values] == [num1.values[c] for c in cells1]
+  change = adapt_mesh!(forest; coarsen=findall(x -> 0.25 < x[1] < 0.75, transfer_centres(forest)))
+  dΩ2 = Measure(Triangulation(discrete_model(forest)), 4)
+  num2 = CellState(0.0, dΩ2)
+  transfer!(num2, QuadratureTransfer(dΩ1, dΩ2, change), num1)
+  @test num2.values == num0.values
+end
