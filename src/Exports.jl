@@ -237,6 +237,7 @@ end
 @publish ComputationalModels Transfer
 @publish ComputationalModels transfer!
 @publish ComputationalModels transfer_transpose!
+@publish ComputationalModels QuadratureTransfer
 @publish ComputationalModels is_gather
 @publish ComputationalModels interpolate_L2_field
 @publish ComputationalModels L2_projection

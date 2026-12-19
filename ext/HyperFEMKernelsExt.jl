@@ -184,4 +184,11 @@ end
 HyperFEMKernels.KernelState(model::PhysicalModel, points) = KernelState(model, initial_state(model), points)
 HyperFEMKernels.KernelState(model::PhysicalModel, A0, points) = build_state(KernelState, model, A0, points)
 
+# States after an adaptation: the gather of a QuadratureTransfer on the dense matrices
+function HyperFEM.ComputationalModels.transfer!(new::KernelState, Q::HyperFEM.ComputationalModels.QuadratureTransfer,
+                                                old::KernelState)
+    HyperFEM.ComputationalModels._gather_states!(new.values, Q, old.values)
+    new
+end
+
 end # module
