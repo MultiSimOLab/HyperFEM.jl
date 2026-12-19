@@ -78,7 +78,7 @@ that stage and the halved increment. Returns whether the attempt converged. `pre
 """
 function step!(m::StaticNonlinearModel, st::LoadStep, stepping::LoadStepping;
     ProjectDirichlet::Bool=false, load=identity, post=_NO_POST, presolver=nothing, on_bisection=nothing,
-    on_converged=nothing, _accept=nothing)
+    on_converged=nothing, _accept=nothing, _bisect::Bool=true)
 
     U, V, ∆U, Un = m.spaces
     app_U, _, app_Un = m.applicators
@@ -119,7 +119,8 @@ function step!(m::StaticNonlinearModel, st::LoadStep, stepping::LoadStepping;
     neasy⁻ = st.neasy
     ∆Λnext, neasy = counted_growth(stepping.grow, stepping.easy, stepping.neasy, st.neasy, ∆Λ, stepping.ΔΛmax, ok, nls_iterations(nls))
     st.neasy = neasy
-    step_line(verbose, nls, st.nsteps + 1, Λ, ∆Λ, ok, time() - t_step, ∆Λnext > ∆Λ)
+    step_line(verbose, nls, st.nsteps + 1, Λ, ∆Λ, ok, time() - t_step, ∆Λnext > ∆Λ,
+              _bisect ? "→ bisect" : "→ again from the last step")
     if ok && _accept !== nothing && !_accept(Λ)
         # internal (adaptive runs): the converged attempt is discarded, without a bisection. The state and the
         # Dirichlet values of U go back to the last converged step; the next attempt aims at the same stage
@@ -127,6 +128,14 @@ function step!(m::StaticNonlinearModel, st::LoadStep, stepping::LoadStepping;
         x .= x⁻
         TrialFESpace!(U, app_U, load(st.Λ); stage=st.Λ)
         st.ΔΛ = ∆Λ
+        return false
+    end
+    if !ok && !_bisect
+        # internal (adaptive runs): a failed start from the solution of another mesh; back to the last converged
+        # step, without a bisection: the same increment is tried again from there
+        st.neasy = neasy⁻
+        x .= x⁻
+        TrialFESpace!(U, app_U, load(st.Λ); stage=st.Λ)
         return false
     end
     if ok

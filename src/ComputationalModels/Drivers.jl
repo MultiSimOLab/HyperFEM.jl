@@ -72,17 +72,17 @@ function step_header(v::Int, n::Int, Λ, ΔΛ)
     v >= 2 || return
     printstyled(@sprintf("━━ Step %d ━━ Λ = %.4f  ΔΛ = %.4f ━━\n", n, Λ, ΔΛ); bold=true)
 end
-function step_line(v::Int, nls::NewtonRaphson, n::Int, Λ, ΔΛ, ok::Bool, t, grown::Bool=false)
+function step_line(v::Int, nls::NewtonRaphson, n::Int, Λ, ΔΛ, ok::Bool, t, grown::Bool=false, failed::String="→ bisect")
     v == 1 || return
     r = residual_history(nls)[end]
     np = count(==(:projected), mode_history(nls))
     @printf("step %4d  Λ = %.4f  ΔΛ = %.4f  it = %3d  ‖R‖ = %.3e  ", n, Λ, ΔΛ, num_iterations(nls), r)
-    printstyled(ok ? "✓" : "✗ → bisect"; color=ok ? :green : :yellow)
+    printstyled(ok ? "✓" : "✗ " * failed; color=ok ? :green : :yellow)
     np > 0 && print("  (projected $np)")
     grown && printstyled("  ↑ ΔΛ"; color=:cyan)
     @printf("  %.2f s\n", t)
 end
-step_line(v::Int, ::NonlinearSolver, n, Λ, ΔΛ, ok, t, grown=false) = nothing
+step_line(v::Int, ::NonlinearSolver, n, Λ, ΔΛ, ok, t, grown=false, failed="") = nothing
 function run_summary(v::Int, nls::NewtonRaphson, Λ, nsteps::Int, nbisect::Int, t)
     v >= 1 || return
     @printf("Λ = %.4f reached: %d steps, %d bisections, %.2f s\n", Λ, nsteps, nbisect, t)

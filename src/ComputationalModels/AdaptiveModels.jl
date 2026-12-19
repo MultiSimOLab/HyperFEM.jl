@@ -2,25 +2,19 @@
 #    					 Models on a mesh that changes during the run
 #*******************************************************************************
 
-using HyperFEM.MeshAdaptation: MeshForest, adapt_mesh!
+using HyperFEM.MeshAdaptation: MeshForest, adapt_mesh!, is_active_model
 using HyperFEM.Solvers: InjectivityLS
 
 """
     AdaptiveModel(amr_setup, mesh)
     AdaptiveModel(mesh) do mesh … end
 
-A computational model on a mesh that changes during the run (adaptive mesh refinement, AMR). `amr_setup(mesh)` is the
-problem written as a function of the mesh: it builds the spaces, measures, states, forms and the model (a
-[`StaticNonlinearModel`](@ref)) on the current mesh and returns the model. `mesh` is a `MeshForest`.
-
-The adaptive model holds the mesh, the function and the model of the current mesh. `solve!(am; adaptivity, …)` runs
-the load loop of the model; at a mesh change it calls `amr_setup` again on the new mesh and carries over the state of
-the run (the last accepted state, the stage, the [`get_cell_states`](@ref) of the model). Without `adaptivity`,
-`solve!(am; …)` is `solve!` of the current model. `get_state`, `get_spaces`, `get_applicators` and `get_cell_states`
-give those of the current model; ask them again after a run (the objects of an older mesh are not updated).
-
-The adaptive model owns the mesh: change it only through `solve!`. Build the [`PostProcessor`](@ref) on the adaptive
-model and read the current mesh from `get_state(post)` in its callback. See [Adaptive runs](@ref).
+A model on a mesh that changes during the run (adaptive mesh refinement). `amr_setup(mesh)` builds the problem on
+the current mesh (a `MeshForest`) and returns its [`StaticNonlinearModel`](@ref). [`solve!`](@ref)`(am; adaptivity)`
+runs the load loop with mesh changes: at each one it calls `amr_setup` again and carries over the last accepted
+state, the stage and the [`get_cell_states`](@ref) of the model; without `adaptivity` it is `solve!` of the current
+model. `get_state`, `get_spaces` and `get_cell_states` give those of the current model. The adaptive model owns the
+mesh: change it only through `solve!`. Build the post-processor on it. See [Adaptive runs](@ref).
 """
 mutable struct AdaptiveModel{S,M} <: ComputationalModel
     setup::S
@@ -33,7 +27,8 @@ AdaptiveModel(setup, mesh) = AdaptiveModel(setup, mesh, _recipe_model(setup(mesh
 _recipe_model(m::AdaptiveModel) = throw(ArgumentError(
     "HyperFEM: the function of an AdaptiveModel must return the model on the mesh, not another AdaptiveModel"))
 _recipe_model(m::ComputationalModel) = m
-_recipe_model(x) = throw(ArgumentError("HyperFEM: the function of an AdaptiveModel must return a model; got $(typeof(x))"))
+_recipe_model(x) = throw(ArgumentError(
+    "HyperFEM: the function of an AdaptiveModel must return a model; got $(typeof(x))"))
 
 get_state(a::AdaptiveModel) = get_state(a.model)
 get_spaces(a::AdaptiveModel) = get_spaces(a.model)
@@ -44,21 +39,12 @@ get_cell_states(a::AdaptiveModel) = get_cell_states(a.model)
 """
     MeshAdaptivity(mark_cells; stabilize=:step, maxchanges=10)
 
-Options of an adaptive run, given to `solve!(am::AdaptiveModel; adaptivity = …)` (a function alone means the
-defaults). `mark_cells(mesh, m, Λ)` is called with the mesh, the model of the current mesh holding a converged
-solution at the stage `Λ`, and returns `nothing` or the keyword arguments of `adapt_mesh!` (`(; refine, coarsen)`, cell
-lists of the current mesh); no marked cell keeps the mesh.
-
-`stabilize` says what follows a mesh change:
-- `:step` (default): the converged step is not accepted; it is solved again on the new mesh (predictor–corrector),
-  starting from the converged solution carried to the new mesh when it keeps the injectivity bound of the line
-  search (otherwise from the last accepted state), and `mark_cells` is asked again. Every accepted step is a
-  solution on the mesh it is written on.
-- `:none`: the step is accepted on the old mesh, its state is carried to the new mesh and `mark_cells` is asked
-  again before the next step. No step is solved twice; the carried state is not in equilibrium on the new mesh.
-
-`maxchanges` is a safety limit: the largest number of mesh changes between two accepted steps (a warning is given
-and the run goes on without asking when it is reached). The level limit of the refinement belongs in `mark_cells`.
+Options of `solve!(am::AdaptiveModel; adaptivity)` (a function alone: the defaults). `mark_cells(mesh, m, Λ)` gets
+the model of the current mesh with a converged solution at Λ and returns `nothing` or `(; refine, coarsen)`, cells of
+the current mesh. After a mesh change, `stabilize = :step` solves the step again on the new mesh (from the converged
+solution carried over, if it keeps the injectivity bound of the line search) and asks `mark_cells` again;
+`stabilize = :none` accepts the step on the old mesh and asks again before the next step. `maxchanges` limits the
+mesh changes between two accepted steps (with a warning). See [Adaptive runs](@ref).
 """
 struct MeshAdaptivity{F}
     mark::F
@@ -80,8 +66,9 @@ apply_marks!(forest::MeshForest, marks::NamedTuple) = adapt_mesh!(forest; marks.
 apply_marks!(mesh, marks) = throw(ArgumentError(
     "HyperFEM: `mark_cells` must return `nothing` or a NamedTuple `(; refine, coarsen)`; got $(typeof(marks))"))
 
-# Mesh and model in step: the model was built on the current mesh
-_in_step(mesh::MeshForest, m::StaticNonlinearModel) = num_cells(mesh) == num_cells(get_triangulation(field_spaces(m.spaces[2])[1]))
+# Mesh and model in step: the model was built on the current mesh (its first field may live on part of it)
+_in_step(mesh::MeshForest, m::StaticNonlinearModel) =
+    is_active_model(mesh, get_background_model(get_triangulation(field_spaces(m.spaces[2])[1])))
 _in_step(mesh, m) = true
 
 """
@@ -93,14 +80,14 @@ are those of `solve!` of the model (`stepping`, `post`, `ProjectDirichlet`, `loa
 mesh. See [Adaptive runs](@ref).
 """
 function solve!(a::AdaptiveModel; adaptivity=nothing, kwargs...)
-    _in_step(a.mesh, a.model) || throw(ArgumentError("HyperFEM: the mesh of the AdaptiveModel was changed outside " *
-        "`solve!`: it has $(num_cells(a.mesh)) cells and the model was built on another mesh"))
+    _in_step(a.mesh, a.model) || throw(ArgumentError("HyperFEM: the mesh of the AdaptiveModel was changed " *
+        "outside `solve!` (or its function failed after a change): the model was built on another mesh"))
     adaptivity === nothing && return solve!(a.model; kwargs...)
     _adaptive_solve!(a, a.model, as_adaptivity(adaptivity); kwargs...)
 end
 
-_adaptive_solve!(a::AdaptiveModel, m::ComputationalModel, ad; kwargs...) = throw(ArgumentError(
-    "HyperFEM: adaptive runs are available for StaticNonlinearModel; the function of the AdaptiveModel returned a $(nameof(typeof(m)))"))
+_adaptive_solve!(a::AdaptiveModel, m::ComputationalModel, ad; kwargs...) = throw(ArgumentError("HyperFEM: " *
+    "adaptive runs are available for StaticNonlinearModel; the function returned a $(nameof(typeof(m)))"))
 
 mutable struct _AdaptiveRun
     in_step::Int       # mesh changes since the last accepted step
@@ -113,8 +100,8 @@ end
 function _check_adaptive_post(a::AdaptiveModel, post)
     post isa PostProcessor || return
     post.model === nothing && return
-    post.model === a || throw(ArgumentError("HyperFEM: in an adaptive run the PostProcessor must be built on the " *
-        "AdaptiveModel (`PostProcessor(am; …) do p … end`), so that `get_state(p)` is the state on the current mesh"))
+    post.model === a || throw(ArgumentError("HyperFEM: in an adaptive run the PostProcessor must be built on " *
+        "the AdaptiveModel (`PostProcessor(am; …) do p … end`), so that `get_state(p)` is on the current mesh"))
     get(post.output.options, :format, :vtu) === :vtkhdf && throw(ArgumentError("HyperFEM: a VTKHDF file holds one " *
         "mesh: use the VTU format (the default) in an adaptive run"))
     nothing
@@ -162,7 +149,8 @@ end
 
 # The steps on one mesh, behind a function barrier (the model has a concrete type here). Returns at the end of the
 # run, after too many bisections, or after a mesh change (`a.model` is then the model of the new mesh).
-function _advance!(a::AdaptiveModel, m::StaticNonlinearModel, st::LoadStep, stepping, ad::MeshAdaptivity, run::_AdaptiveRun;
+function _advance!(a::AdaptiveModel, m::StaticNonlinearModel, st::LoadStep, stepping, ad::MeshAdaptivity,
+    run::_AdaptiveRun;
     ProjectDirichlet, kwargs...)
 
     change = Ref{Any}(nothing)
@@ -180,13 +168,9 @@ function _advance!(a::AdaptiveModel, m::StaticNonlinearModel, st::LoadStep, step
         else
             warm = run.warm
             run.warm = false
-            ΔΛ, nbisect, nbisect_total = st.ΔΛ, st.nbisect, st.nbisect_total
-            ok = step!(m, st, stepping; ProjectDirichlet=ProjectDirichlet && !warm, _accept=accept, kwargs...)
-            if warm && !ok && change[] === nothing
-                # the warm start failed: the same increment again from the last accepted state, not a bisection
-                st.ΔΛ, st.nbisect, st.nbisect_total = ΔΛ, nbisect, nbisect_total
-                continue
-            end
+            ok = step!(m, st, stepping; ProjectDirichlet=ProjectDirichlet && !warm, _accept=accept, _bisect=!warm,
+                       kwargs...)
+            warm && !ok && change[] === nothing && continue    # failed warm start: the same increment, cold
             if ok
                 run.in_step = 0
                 ad.stabilize === :none && !finished(st) && (change[] = _ask(a, m, st.Λ, ad, run))
@@ -241,7 +225,8 @@ function _change_mesh!(a::AdaptiveModel, old::StaticNonlinearModel, change, gues
     run.recheck = ad.stabilize === :none
     if nls_verbosity(new.caches.nls) >= 1
         @printf("  mesh changed at Λ = %.4f (%s): %d -> %d cells\n", guess === nothing ? st.Λ : guess[3],
-                ad.stabilize === :step ? "the step is solved again" : "the step is kept", num_old_cells(change), num_cells(a.mesh))
+                ad.stabilize === :step ? "the step is solved again" : "the step is kept", num_old_cells(change),
+                num_cells(a.mesh))
     end
     nothing
 end
@@ -266,8 +251,12 @@ end
 _transfer_cell_states!(::Nothing, ::Nothing, change) = nothing
 _transfer_cell_states!(new::NTuple{N,Any}, old::NTuple{N,Any}, change) where {N} =
     (foreach((n, o) -> _transfer_cell_states!(n, o, change), new, old); nothing)
-_transfer_cell_states!(new, old, change) =
-    (transfer!(new, _quadrature_transfer(old.points, new.points, change), old); nothing)
+function _transfer_cell_states!(new, old, change)
+    hasproperty(new, :points) && hasproperty(old, :points) || throw(ArgumentError("HyperFEM: `cell_states` must be " *
+        "the same states (or tuple of states) on every mesh; got $(typeof(old)) and $(typeof(new))"))
+    transfer!(new, _quadrature_transfer(old.points, new.points, change), old)
+    nothing
+end
 
 # stabilize = :step: the discarded converged solution, carried to the new mesh, is the start of the repeated attempt
 # if the path from the last accepted state to it keeps the injectivity bound of the line search (the Dirichlet
@@ -277,6 +266,10 @@ function _warm_start!(m::StaticNonlinearModel, T, guess, st::LoadStep, load)
     c = m.caches
     xw = similar(c.x)
     transfer!(xw, T, xg, dg)
+    U, app = m.spaces[1], m.applicators[1]
+    TrialFESpace!(U, app, load(Λt); stage=Λt)
+    fill_slaves!(xw, c.backend, U)                        # the start is checked as Newton will see it
+    TrialFESpace!(U, app, load(st.Λ); stage=st.Λ)
     _admissible_start(c.nls, m, xw, st.Λ, Λt, load) || return false
     c.x .= xw
     return true

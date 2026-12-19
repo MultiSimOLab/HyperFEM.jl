@@ -193,15 +193,18 @@ Rules of the function and of the run:
   hooks of `solve!` (`presolver`, `on_bisection`, `on_converged`) must not capture objects of a mesh.
 - Declare in `cell_states` every state the `state_updater` changes: an undeclared state starts again from its initial
   value at every mesh change (a warning says so). [`get_cell_states`](@ref) gives them, for the marking or the post.
+  With `:step`, `mark_cells` sees the states of the last accepted step (the converged attempt has not updated them);
+  with `:none`, those of the step it is asked after, and it is not asked after the last step.
 - The transferred states are piecewise constant (see [Fields after an adaptation](@ref)): coarsening then refining
   loses history, so the marking needs a margin between the two thresholds, and should not coarsen where a history
   is active.
 - The adaptive model owns the forest: change it only through `solve!` (a forest changed by hand is an error at the
   next `solve!`). After the run the forest is the final mesh. Objects taken from the model before the run (spaces,
-  states) belong to an older mesh: ask the model again.
+  states) belong to an older mesh: ask the model again. If the function fails after a mesh change, the forest is
+  already the new mesh and the model the old one.
 - Build the post-processor on the adaptive model; it writes one VTU file per step, on the mesh of the step, in one
   collection. VTKHDF files hold one mesh and are not available in an adaptive run.
-- Build the Newton solver outside the function, so that its log covers the whole run. A refined Gmsh mesh keeps the
+- Build the Newton solver outside the function, so that its log and the summary of the run cover every mesh. A refined Gmsh mesh keeps the
   boundary of the base mesh (new vertices are midpoints).
 - Adaptive runs are available for `StaticNonlinearModel`; without `adaptivity`, `solve!(m)` is the solve of the
   current model.
