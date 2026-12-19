@@ -258,9 +258,14 @@ function constrained_pattern(A::SparseMatrixCSC{Float64}, c::Condensation)
       push!(J, kj == 0 ? j : Int(c.fmasters[r]))
     end
   end
-  for s in c.slaves
+  for s in c.slaves   # the slave diagonals of S, also where A has no (s, s) (a field without its diagonal block)
+    k = so[s]
     push!(I, s)
     push!(J, s)
+    for p in c.fptrs[k]:c.fptrs[k+1]-1, r in c.fptrs[k]:c.fptrs[k+1]-1
+      push!(I, Int(c.fmasters[p]))
+      push!(J, Int(c.fmasters[r]))
+    end
   end
   P = SparseMatrixCSC(n, n, copy(A.colptr), copy(A.rowval), ones(nnz(A))) + sparse(I, J, ones(length(I)), n, n)
   SparseMatrixCSC(n, n, P.colptr, P.rowval, zeros(nnz(P)))
