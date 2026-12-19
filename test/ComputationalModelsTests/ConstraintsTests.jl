@@ -3,6 +3,7 @@ using HyperFEM
 using HyperFEM.Solvers: InjectivityLS
 using LinearAlgebra
 using Test
+using SparseArrays
 
 const CMc = HyperFEM.ComputationalModels
 
@@ -55,6 +56,14 @@ l2(e, dΩ) = sqrt(sum(∫(e ⋅ e)dΩ))
       a(u, v) = ∫(∇(u) ⋅ ∇(v))dΩ
       x = solve!(StaticLinearModel(v -> ∫(f * v)dΩ, a, U, V, bc; constraints=c))
       @test norm(x - get_free_dof_values(interpolate(uex, U)), Inf) <= 1e-12
+      # the enlarged pattern of the lazy backend is that of Cᵀ S C + S (built without the products)
+      A = assemble_matrix(a, U, V)
+      cond = CMc.Condensation(c, U, V)
+      n, s = size(A, 1), Int.(cond.slaves)
+      S = SparseMatrixCSC(n, n, copy(A.colptr), copy(A.rowval), ones(nnz(A))) + sparse(s, s, ones(length(s)), n, n)
+      R = (C = CMc.constraint_matrix(cond, n); C' * S * C + S)
+      P = CMc.constrained_pattern(A, cond)
+      @test P.colptr == R.colptr && P.rowval == R.rowval && iszero(nonzeros(P))
       if p == 2   # several loads (no Dirichlet lift) against Gridap's reduced space, with both backends
         loads = [v -> ∫(f * v)dΩ, v -> ∫(v)dΩ]
         Vc = FESpaceWithLinearConstraints(c.slaves, c.masters, c.weights, V)
