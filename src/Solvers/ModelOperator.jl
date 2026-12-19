@@ -35,6 +35,16 @@ Algebra.zero_initial_guess(o::ModelOperator) = zero_initial_guess(o.op)
 Algebra.residual(o::ModelOperator, x::AbstractVector) = residual(o.op, x)
 Algebra.jacobian(o::ModelOperator, x::AbstractVector) = jacobian(o.op, x)
 
+"""
+    fill_increment!(op, dx) -> dx
+
+Called by [`NewtonRaphson`](@ref) after every linear solve: an operator whose unknowns are tied by constraints
+(hanging nodes) sets the constrained entries of the increment `dx`, so that the state stays conforming along the
+line search. Does nothing by default.
+"""
+fill_increment!(::NonlinearOperator, dx) = dx
+fill_increment!(o::ModelOperator, dx) = fill_increment!(o.op, dx)
+
 "Operator of the backend wrapped by a [`ModelOperator`](@ref) (itself otherwise)."
 backend_operator(o::ModelOperator) = o.op
 backend_operator(o::NonlinearOperator) = o

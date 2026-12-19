@@ -1,5 +1,6 @@
 module ComputationalModels
 using HyperFEM.Backends
+using HyperFEM.Backends: ConstrainedBackend
 using HyperFEM.PhysicalModels
 using HyperFEM.Solvers
 
@@ -74,6 +75,7 @@ include("GridapExtras.jl")
 export evaluate!
 
 include("Drivers.jl")
+include("Constraints.jl")
 include("TimeStepping.jl")
 include("LoadStepping.jl")
 include("StaggeredModel.jl")

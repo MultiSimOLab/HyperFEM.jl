@@ -618,6 +618,7 @@ function _solve_nr!(x, cache::NewtonCache, nls::NewtonRaphson, op, r_reference::
       reason = :nonfinite
       break
     end
+    fill_increment!(op, dx)             # constrained dofs (hanging nodes) of the increment
 
     # curvature criterion, relative to the first iteration (only computed when enabled)
     if tols.ctol > 0

@@ -33,6 +33,10 @@ using Test
   end
 
   @time begin
+    include("ConstraintsTests.jl")
+  end
+
+  @time begin
     include("StaggeredModelTests.jl")
   end
 

@@ -1,0 +1,175 @@
+using Gridap, Gridap.FESpaces, Gridap.MultiField
+using HyperFEM
+using HyperFEM.Solvers: InjectivityLS
+using LinearAlgebra
+using Test
+
+const CMc = HyperFEM.ComputationalModels
+
+# A mesh with a band of two refinement levels (0.3 < x < 0.6): its hanging edges reach the bottom and the top sides
+function band_forest(; levels=2, n=8)
+  base = CartesianDiscreteModel((0, 1, 0, 1), (n, n))
+  labels = get_face_labeling(base)
+  add_tag_from_tags!(labels, "bottom", [1, 2, 5])
+  add_tag_from_tags!(labels, "top", [3, 4, 6])
+  forest = MeshForest(base)
+  for _ in 1:levels
+    centres = map(x -> sum(x) / length(x), get_cell_coordinates(discrete_model(forest)))
+    adapt_mesh!(forest; refine=findall(x -> 0.3 < x[1] < 0.6, centres))
+  end
+  forest
+end
+
+# max |x[s] − Σ w x[m] − Σ w g| over the slaves
+function violation(x, c, U)
+  g = get_dirichlet_dof_values(U)
+  maximum(enumerate(c.slaves); init=0.0) do (k, s)
+    abs(x[s] - sum(w * (m > 0 ? x[m] : g[-m]) for (m, w) in zip(c.masters[k], c.weights[k])))
+  end
+end
+
+l2(e, dΩ) = sqrt(sum(∫(e ⋅ e)dΩ))
+
+@testset "Constraints between dofs (hanging nodes)" begin
+
+  @testset "patch test, StaticLinearModel" begin
+    forest = band_forest()
+    model = discrete_model(forest)
+    dΩ = Measure(Triangulation(model), 8)
+    exact = ((x -> 1 + x[1] + 2x[2], x -> 0.0),
+             (x -> 1 + x[1]^2 + x[1] * x[2] + 2x[2]^2, x -> -6.0),
+             (x -> x[1]^3 + x[2]^3 + x[1]^2 * x[2], x -> -(6x[1] + 8x[2])))
+    for p in 1:3
+      uex, f = exact[p]
+      bc = BoundaryConditions(BoundaryCondition("boundary", uex))
+      V = TestFESpace(model, ReferenceFE(lagrangian, Float64, p), bc, conformity=:H1)
+      U = TrialFESpace(V, bc, 1.0)
+      c = hanging_constraints(forest, V)
+      m = StaticLinearModel(v -> ∫(f * v)dΩ, (u, v) -> ∫(∇(u) ⋅ ∇(v))dΩ, U, V, bc; constraints=c)
+      x = solve!(m)
+      @test norm(x - get_free_dof_values(interpolate(uex, U)), Inf) <= 1e-12
+      @test violation(x, c, U) <= 1e-13
+    end
+    uex(x) = VectorValue(1 + x[1] + 2x[2], 3x[1] - x[2])
+    σ(ε) = 2.0 * ε + 1.0 * tr(ε) * one(ε)
+    for p in 1:2
+      bc = BoundaryConditions(BoundaryCondition("boundary", uex))
+      V = TestFESpace(model, ReferenceFE(lagrangian, VectorValue{2,Float64}, p), bc, conformity=:H1)
+      U = TrialFESpace(V, bc, 1.0)
+      c = hanging_constraints(forest, V)
+      m = StaticLinearModel(v -> 0.0, (u, v) -> ∫(ε(v) ⊙ (σ ∘ ε(u)))dΩ, U, V, bc; constraints=c)
+      x = solve!(m)
+      @test norm(x - get_free_dof_values(interpolate(uex, U)), Inf) <= 1e-12
+      @test violation(x, c, U) <= 1e-13
+    end
+  end
+
+  @testset "load steps, StaticNonlinearModel" begin
+    forest = band_forest()
+    model = discrete_model(forest)
+    physmodel = NonlinearMooneyRivlin2D(λ=2.0, μ1=1.0, μ2=1.0, α1=1.0, α2=1.0)
+    k = Kinematics(Mechano, Solid)
+    dΩ = Measure(Triangulation(model), 4)
+    top = VectorValue(0.3, 0.2)
+    bc = BoundaryConditions(BoundaryCondition("bottom", [0.0, 0.0]),
+                            BoundaryCondition("top", [top[1], top[2]], EvolutionFunctions.ramp()))
+    V = TestFESpace(model, ReferenceFE(lagrangian, VectorValue{2,Float64}, 2), bc, conformity=:H1)
+    c = hanging_constraints(forest, V)
+    res(Λ) = (u, v) -> residual(physmodel, k, u, v, dΩ)
+    jac(Λ) = (u, du, v) -> jacobian(physmodel, k, u, du, v, dΩ)
+    en(Λ) = u -> energy(physmodel, k, u, dΩ)
+
+    # Gridap's Newton on the reduced space, same load path
+    Vc = FESpaceWithLinearConstraints(c.slaves, c.masters, c.weights, V)
+    Uc = TrialFESpace(Vc, [x -> VectorValue(0.0, 0.0), x -> top])
+    uc = FEFunction(Uc, zeros(num_free_dofs(Uc)))
+    gridap = FESolver(Gridap.Algebra.NewtonRaphsonSolver(LUSolver(), 1e-11, 40))
+    for Λ in 0.1:0.1:1.0
+      TrialFESpace!(Uc, [x -> VectorValue(0.0, 0.0), x -> Λ * top])
+      uc = FEFunction(Uc, get_free_dof_values(uc))
+      uc, _ = solve!(uc, gridap, FEOperator(res(Λ), jac(Λ), Uc, Vc))
+    end
+
+    withenv("HYPERFEM_CHECK_CONSTRAINTS" => "1") do
+      for (linesearch, extra, skw) in ((nothing, (;), (; ProjectDirichlet=true)),
+                                        (InjectivityLS(armijo=true), (; energy=en, injectivity=dΩ), (;)))
+        U = TrialFESpace(V, bc, 0.0)
+        nls = linesearch === nothing ? NewtonRaphson(LUSolver(); maxiter=20, rtol=1e-11, atol=1e-11) :
+              NewtonRaphson(LUSolver(); maxiter=20, rtol=1e-11, atol=1e-11, linesearch)
+        m = StaticNonlinearModel(res, jac, U, V, bc; nls, constraints=c, extra...)
+        worst = Ref(0.0)
+        on_converged(xh, xh⁻) = (worst[] = max(worst[], violation(get_free_dof_values(xh), c, U)))
+        _, flag = solve!(m; stepping=(nsteps=10, maxbisec=5), on_converged, skw...)
+        @test flag == 1
+        @test worst[] <= 1e-12
+        @test l2(get_state(m) - uc, dΩ) <= 1e-10
+      end
+    end
+  end
+
+  @testset "u–p, constraints on both fields" begin
+    forest = band_forest()
+    model = discrete_model(forest)
+    tags = ["tag_1", "tag_2", "tag_3", "tag_4", "tag_5", "tag_6", "tag_7"]   # the right side is free
+    Vu = TestFESpace(model, ReferenceFE(lagrangian, VectorValue{2,Float64}, 2); conformity=:H1, dirichlet_tags=tags)
+    Vp = TestFESpace(model, ReferenceFE(lagrangian, Float64, 1); conformity=:H1)
+    gu(x) = VectorValue(x[2] * (1 - x[2]), 0.0)
+    U = MultiFieldFESpace([TrialFESpace(Vu, gu), TrialFESpace(Vp)])
+    V = MultiFieldFESpace([Vu, Vp])
+    dΩ = Measure(Triangulation(model), 4)
+    a((u, p), (v, q)) = ∫(∇(u) ⊙ ∇(v) - (∇ ⋅ v) * p - q * (∇ ⋅ u))dΩ
+    l((v, q)) = ∫(VectorValue(0.0, -1.0) ⋅ v)dΩ
+    cu, cp = hanging_constraints(forest, V)
+    m = StaticLinearModel(l, a, U, V, nothing; constraints=(cu, cp))
+    uh, ph = FEFunction(U, solve!(m))
+    Vuc = FESpaceWithLinearConstraints(cu.slaves, cu.masters, cu.weights, Vu)
+    Vpc = FESpaceWithLinearConstraints(cp.slaves, cp.masters, cp.weights, Vp)
+    Uc = MultiFieldFESpace([TrialFESpace(Vuc, gu), TrialFESpace(Vpc)])
+    uc, pc = solve(AffineFEOperator(a, l, Uc, MultiFieldFESpace([Vuc, Vpc])))
+    @test l2(uh - uc, dΩ) <= 1e-9
+    @test l2(ph - pc, dΩ) <= 1e-9
+  end
+
+  @testset "no constraints: the plain model" begin
+    forest = band_forest(levels=0)
+    model = discrete_model(forest)
+    dΩ = Measure(Triangulation(model), 4)
+    bc = BoundaryConditions(BoundaryCondition("bottom", [0.0, 0.0]), BoundaryCondition("top", [0.1, 0.1]))
+    V = TestFESpace(model, ReferenceFE(lagrangian, VectorValue{2,Float64}, 2), bc, conformity=:H1)
+    c = hanging_constraints(forest, V)
+    @test isempty(c)
+    a(u, v) = ∫(∇(u) ⊙ ∇(v))dΩ
+    l(v) = ∫(VectorValue(0.0, -1.0) ⋅ v)dΩ
+    U = TrialFESpace(V, bc, 1.0)
+    m0, m1 = StaticLinearModel(l, a, U, V, bc), StaticLinearModel(l, a, U, V, bc; constraints=c)
+    @test m1.caches.backend === LazyBackend()
+    @test solve!(m1) == solve!(m0) && m1.caches.K == m0.caches.K && m1.caches.b == m0.caches.b
+    physmodel = NonlinearMooneyRivlin2D(λ=2.0, μ1=1.0, μ2=1.0, α1=1.0, α2=1.0)
+    k = Kinematics(Mechano, Solid)
+    res(Λ) = (u, v) -> residual(physmodel, k, u, v, dΩ)
+    jac(Λ) = (u, du, v) -> jacobian(physmodel, k, u, du, v, dΩ)
+    x = map((nothing, c)) do constraints
+      U = TrialFESpace(V, bc, 0.0)
+      m = StaticNonlinearModel(res, jac, U, V, bc; nls=NewtonRaphson(LUSolver(); maxiter=20, rtol=1e-10), constraints)
+      @test m.caches.backend === LazyBackend()
+      copy(first(solve!(m; stepping=(nsteps=2, maxbisec=2))))
+    end
+    @test x[1] == x[2]
+  end
+
+  @testset "skeleton terms across hanging faces" begin
+    forest = band_forest(levels=1)
+    model = discrete_model(forest)
+    V = TestFESpace(model, ReferenceFE(lagrangian, Float64, 2); conformity=:H1, dirichlet_tags="boundary")
+    U = TrialFESpace(V, 0.0)
+    c = hanging_constraints(forest, V)
+    dΩ = Measure(Triangulation(model), 4)
+    centres = map(x -> sum(x) / length(x), get_cell_coordinates(model))
+    coarse = SkeletonTriangulation(Triangulation(model, findall(x -> x[1] > 0.7, centres)))
+    jumps(Λ) = (u, v) -> ∫(∇(u) ⋅ ∇(v))dΩ + ∫(jump(∇(u)) ⋅ jump(∇(v)))Measure(Λ, 4)
+    @test_throws ArgumentError StaticLinearModel(v -> ∫(v)dΩ, jumps(SkeletonTriangulation(model)), U, V, nothing; constraints=c)
+    m = StaticLinearModel(v -> ∫(v)dΩ, jumps(coarse), U, V, nothing; constraints=c)
+    x = solve!(m)
+    @test violation(x, c, U) <= 1e-13
+  end
+end
