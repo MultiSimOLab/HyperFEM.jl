@@ -6,6 +6,13 @@ using Test
 
 const CMc = HyperFEM.ComputationalModels
 
+# both backends, as the simulation tests (HYPERFEM_TEST_BACKENDS, default "lazy,compiled"); :compiled is compared
+# with :lazy where it runs
+const CONSTRAINT_TEST_BACKENDS =
+  Tuple(Symbol.(strip.(split(get(ENV, "HYPERFEM_TEST_BACKENDS", "lazy,compiled"), ","))))
+:compiled in CONSTRAINT_TEST_BACKENDS && @eval using HyperFEMKernels
+same(x, y; rtol) = norm(x - y, Inf) <= rtol * max(1.0, norm(y, Inf))
+
 # A mesh with a band of two refinement levels (0.3 < x < 0.6): its hanging edges reach the bottom and the top sides
 function band_forest(; levels=2, n=8)
   base = CartesianDiscreteModel((0, 1, 0, 1), (n, n))
@@ -48,14 +55,18 @@ l2(e, dΩ) = sqrt(sum(∫(e ⋅ e)dΩ))
       a(u, v) = ∫(∇(u) ⋅ ∇(v))dΩ
       x = solve!(StaticLinearModel(v -> ∫(f * v)dΩ, a, U, V, bc; constraints=c))
       @test norm(x - get_free_dof_values(interpolate(uex, U)), Inf) <= 1e-12
-      if p == 2   # several loads (no Dirichlet lift) against Gridap's reduced space
+      if p == 2   # several loads (no Dirichlet lift) against Gridap's reduced space, with both backends
         loads = [v -> ∫(f * v)dΩ, v -> ∫(v)dΩ]
-        xs = CMc.blocks(solve!(StaticLinearModel(loads, a, U, V, bc; constraints=c)))
         Vc = FESpaceWithLinearConstraints(c.slaves, c.masters, c.weights, V)
-        for (xi, li) in zip(xs, loads)
-          uc = solve(AffineFEOperator(a, li, TrialFESpace(Vc, 0.0), Vc))
-          @test l2(FEFunction(TrialFESpace(V, 0.0), xi) - uc, dΩ) <= 1e-12
+        ucs = [solve(AffineFEOperator(a, li, TrialFESpace(Vc, 0.0), Vc)) for li in loads]
+        xs = map(CONSTRAINT_TEST_BACKENDS) do backend
+          x = copy(solve!(StaticLinearModel(loads, a, U, V, bc; backend, constraints=c)))
+          for (xi, uc) in zip(CMc.blocks(x), ucs)
+            @test l2(FEFunction(TrialFESpace(V, 0.0), xi) - uc, dΩ) <= 1e-12
+          end
+          x
         end
+        length(xs) == 2 && @test same(xs[2], xs[1]; rtol=1e-10)
       end
     end
     uex(x) = VectorValue(1 + x[1] + 2x[2], 3x[1] - x[2])
@@ -97,22 +108,28 @@ l2(e, dΩ) = sqrt(sum(∫(e ⋅ e)dΩ))
       uc, _ = solve!(uc, gridap, FEOperator(res(Λ), jac(Λ), Uc, Vc))
     end
 
+    # projection; Armijo search on the energy; bisections (few Newton iterations, large steps)
+    cases = (((; maxiter=20), (;), (; ProjectDirichlet=true, stepping=(nsteps=10, maxbisec=5))),
+             ((; maxiter=20, linesearch=InjectivityLS(armijo=true)),
+              (; energy=en, injectivity=dΩ), (; stepping=(nsteps=10, maxbisec=5))),
+             ((; maxiter=4), (;), (; stepping=(nsteps=2, maxbisec=8))))
+    xs = Dict{Tuple{Symbol,Int},Vector{Float64}}()
     withenv("HYPERFEM_CHECK_CONSTRAINTS" => "1") do
-      # projection; Armijo search on the energy; bisections (few Newton iterations, large steps)
-      for (nls_kw, extra, skw) in (((; maxiter=20), (;), (; ProjectDirichlet=true, stepping=(nsteps=10, maxbisec=5))),
-                                   ((; maxiter=20, linesearch=InjectivityLS(armijo=true)),
-                                    (; energy=en, injectivity=dΩ), (; stepping=(nsteps=10, maxbisec=5))),
-                                   ((; maxiter=4), (;), (; stepping=(nsteps=2, maxbisec=8))))
+      for backend in CONSTRAINT_TEST_BACKENDS, (case, (nls_kw, extra, skw)) in enumerate(cases)
         U = TrialFESpace(V, bc, 0.0)
         nls = NewtonRaphson(LUSolver(); rtol=1e-11, atol=1e-11, nls_kw...)
-        m = StaticNonlinearModel(res, jac, U, V, bc; nls, constraints=c, extra...)
+        m = StaticNonlinearModel(res, jac, U, V, bc; nls, backend, constraints=c, extra...)
         worst = Ref(0.0)
         on_converged(xh, xh⁻) = (worst[] = max(worst[], violation(get_free_dof_values(xh), c, U)))
         _, flag = solve!(m; on_converged, skw...)
         @test flag == 1
         @test worst[] <= 1e-12
         @test l2(get_state(m) - uc, dΩ) <= 1e-10
+        xs[(backend, case)] = copy(get_free_dof_values(get_state(m)))
       end
+    end
+    for case in 1:3
+      length(CONSTRAINT_TEST_BACKENDS) == 2 && @test same(xs[(:compiled, case)], xs[(:lazy, case)]; rtol=1e-10)
     end
   end
 
@@ -129,14 +146,18 @@ l2(e, dΩ) = sqrt(sum(∫(e ⋅ e)dΩ))
     a((u, p), (v, q)) = ∫(∇(u) ⊙ ∇(v) - (∇ ⋅ v) * p - q * (∇ ⋅ u))dΩ
     l((v, q)) = ∫(VectorValue(0.0, -1.0) ⋅ v)dΩ
     cu, cp = hanging_constraints(forest, V)
-    m = StaticLinearModel(l, a, U, V, nothing; constraints=(cu, cp))
-    uh, ph = FEFunction(U, solve!(m))
     Vuc = FESpaceWithLinearConstraints(cu.slaves, cu.masters, cu.weights, Vu)
     Vpc = FESpaceWithLinearConstraints(cp.slaves, cp.masters, cp.weights, Vp)
     Uc = MultiFieldFESpace([TrialFESpace(Vuc, gu), TrialFESpace(Vpc)])
     uc, pc = solve(AffineFEOperator(a, l, Uc, MultiFieldFESpace([Vuc, Vpc])))
-    @test l2(uh - uc, dΩ) <= 1e-9
-    @test l2(ph - pc, dΩ) <= 1e-9
+    xs = map(CONSTRAINT_TEST_BACKENDS) do backend
+      x = copy(solve!(StaticLinearModel(l, a, U, V, nothing; backend, constraints=(cu, cp))))
+      uh, ph = FEFunction(U, x)
+      @test l2(uh - uc, dΩ) <= 1e-9
+      @test l2(ph - pc, dΩ) <= 1e-9
+      x
+    end
+    length(xs) == 2 && @test same(xs[2], xs[1]; rtol=1e-9)
   end
 
   @testset "no constraints: the plain model" begin

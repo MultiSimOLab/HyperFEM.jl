@@ -9,7 +9,7 @@
 # The state `x` of a model satisfies the constraints whenever it is read (fill_slaves! after every change).
 
 """
-  Condensation
+    Condensation
 
 The constraints of a model in the numbering of its free dofs, fields one after the other: slave `k` is the free dof
 `slaves[k]` of field `field[k]`, its free masters and weights are `fmasters`, `fweights` in `fptrs[k]:fptrs[k+1]-1`
@@ -49,7 +49,7 @@ _is_empty_constraint(::Nothing) = true
 _is_empty_constraint(c) = isempty(c.slaves)
 
 """
-  Condensation(constraints, U, V) -> Condensation
+    Condensation(constraints, U, V) -> Condensation
 
 The constraints `constraints` (an object with `slaves`, `masters` and `weights`, as `hanging_constraints` gives, or a
 tuple with one per field, `nothing` for a field without) in the numbering of the free dofs of `U`. Checks that the
@@ -121,18 +121,14 @@ function Condensation(constraints, U, V)
 end
 
 """
-  constrained(backend, constraints, U, V) -> backend
+    constrained(backend, constraints, U, V) -> backend
 
 The backend of a model with `constraints` (see `Condensation`): `backend` itself when there are none
-(`nothing`, or every entry empty), otherwise a `ConstrainedBackend` around it. Only the lazy backend supports
-constraints for now.
+(`nothing`, or every entry empty), otherwise a `ConstrainedBackend` around it.
 """
 constrained(backend::AbstractBackend, ::Nothing, U, V) = backend
 function constrained(backend::AbstractBackend, constraints, U, V)
   all(_is_empty_constraint, _constraint_list(constraints)) && return backend
-  backend isa LazyBackend || throw(ArgumentError(
-    "HyperFEM: constraints between dofs (hanging nodes) are not supported by backend " *
-    ":$(Backends.backend_name(backend)) yet; use backend = :lazy"))
   ConstrainedBackend(backend, constraints, Condensation(constraints, U, V))
 end
 
@@ -141,7 +137,7 @@ end
 #*******************************************************************************
 
 """
-  fill_slaves!(x, backend, U; homogeneous = false) -> x
+    fill_slaves!(x, backend, U; homogeneous = false) -> x
 
 Sets the slaves of the free values `x` of `U` to the interpolation of their masters: x[s] = Σ w x[m] + Σ w g, with
 the Dirichlet values `g` of `U` (left out when `homogeneous`, for an increment). Does nothing for a backend without
@@ -242,7 +238,7 @@ function constraint_matrix(c::Condensation, n)
 end
 
 """
-  constrained_pattern(A, c) -> SparseMatrixCSC
+    constrained_pattern(A, c) -> SparseMatrixCSC
 
 The pattern of `A` enlarged with the entries the condensation writes (master–master pairs coupled through a slave)
 and the slave diagonals, zero values: the matrix the lazy backend assembles into and condenses in place.
@@ -268,7 +264,7 @@ constrained_pattern(A, c::Condensation) = throw(ArgumentError(
 end
 
 """
-  lift_slaves!(b, A, c, U) -> b
+    lift_slaves!(b, A, c, U) -> b
 
 The term of the slaves with Dirichlet masters in an affine system, `b ← b − A x⁰` with x⁰[s] = Σ w g (the Dirichlet
 values of `U`) at the slaves and zero elsewhere. Before condensing `A`.
@@ -318,7 +314,7 @@ function slave_scales!(c::Condensation, A::SparseMatrixCSC)
 end
 
 """
-  condense_matrix!(A, c) -> A
+    condense_matrix!(A, c) -> A
 
 Cᵀ A C in place, in a freshly assembled matrix with the pattern of `constrained_pattern` (condensing twice is wrong):
 every entry of a slave row or column is
@@ -425,7 +421,7 @@ end
 #*******************************************************************************
 
 """
-  ConstrainedOperator(op, condensation, U)
+    ConstrainedOperator(op, condensation, U)
 
 The algebraic operator of the lazy backend with constraints: Gridap's operator `op` on the full space, its residual
 condensed (Cᵀ r) and its Jacobian assembled into the enlarged pattern and condensed in place (Cᵀ J C). It evaluates
@@ -456,6 +452,10 @@ end
 Solvers.fill_increment!(o::ConstrainedOperator, dx) = fill_slaves!(dx, o.condensation, o.U; homogeneous=true)
 
 const LazyConstrained = ConstrainedBackend{LazyBackend}
+
+# The functionals read the state, which the drivers keep filled: those of the backend that assembles.
+energy_function(b::ConstrainedBackend, e, U, store) = energy_function(b.backend, e, U, store)
+injectivity_function(b::ConstrainedBackend, inj, U, V, store) = injectivity_function(b.backend, inj, U, V, store)
 
 assembler(b::ConstrainedBackend, ::Nothing, U, V) = assembler(b.backend, nothing, U, V)
 assembler(b::ConstrainedBackend, assem, U, V) = assembler(b.backend, assem, U, V)
