@@ -102,6 +102,16 @@ x, flag = solve!(m; stepping = (nsteps = 10, maxbisec = 5))
   satisfies the constraints: for code that changes the state of a model by hand. The compiled operators evaluate at
   a filled copy of the state, so their residual does not depend on the slaves of `x`.
 
+### Fields after an adaptation
+
+`change = adapt_mesh!(forest; …)` relates the cells before and after the call, with the affine maps between their
+reference cells. `Transfer(U_old, U_new, change)` builds from it, without point search, the transfer of a field of
+the old space to the free dofs of the new one (a multi-field space gives one per field), applied with
+`transfer!(x_new, T, x_old, U_old)`. It is exact after refinement and the nodal interpolation after coarsening (the
+new nodes are old nodes); the Dirichlet dofs of `U_new` keep the values of the space. The old vector must satisfy the
+constraints of its mesh, and after coarsening the slaves of the result must be filled before use (the drivers do it
+at the start of `solve!`). A discontinuous field cannot be transferred to coarsened cells yet.
+
 ## Solvers for large problems
 
 `NewtonRaphson` accepts any Gridap `LinearSolver`. Beyond ~100k degrees of freedom in 3D the LU factorisation

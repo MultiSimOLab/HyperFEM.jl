@@ -38,6 +38,29 @@ child_points(::RedRefinement, ::QuadrilateralCell) = ((1, 5, 7, 9), (5, 2, 9, 8)
 
 num_children(rule, shape) = length(child_points(rule, shape))
 
+# Affine map between reference cells, from a finer cell to a coarser one: ξ_coarse = origin + jacobian ⋅ ξ_fine.
+struct ReferenceMap{D}
+  origin::Point{D,Float64}
+  jacobian::TensorValue{D,D,Float64}
+end
+
+(m::ReferenceMap)(ξ) = m.origin + m.jacobian ⋅ ξ
+inverse_map(m::ReferenceMap, x) = inv(m.jacobian) ⋅ (x - m.origin)
+
+# The maps of a rule: the identity, then child k into its parent. A child's vertices 1, 2 and 3 (in Gridap's local
+# order, the reference vertices (0,0), (1,0) and (0,1) of both shapes) are the images of the parent's reference vertices
+# under the affine map; for a quadrilateral the fourth vertex follows, as the new points are midpoints and the centre.
+function reference_maps(rule, shape)
+  ξ = get_vertex_coordinates(cell_polytope(shape))
+  points = (ξ..., map(p -> point_coordinates(ξ, p), new_points(rule, shape))...)
+  maps = [ReferenceMap(zero(first(ξ)), one(TensorValue{2,2,Float64}))]
+  for child in child_points(rule, shape)
+    o, a, b = points[child[1]], points[child[2]] - points[child[1]], points[child[3]] - points[child[1]]
+    push!(maps, ReferenceMap(o, TensorValue(a[1], a[2], b[1], b[2])))
+  end
+  maps
+end
+
 # Identity of a created vertex: the sorted vertices it is the mean of. Edge midpoint: (0, 0, a, b), a < b; cell
 # centre: its four vertices sorted. No geometry and no tolerances are involved.
 const PointKey = NTuple{4,Int32}

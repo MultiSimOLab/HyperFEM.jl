@@ -163,14 +163,14 @@ function adapt_mesh!(forest::MeshForest; refine=Int32[], coarsen=Int32[])
   marks = cell_marks(forest, refine, coarsen)
   ncells = num_active_cells(forest)
   any_refine = any(==(REFINE), marks)
-  any_refine || any(==(COARSEN), marks) || return identity_change(ncells)
+  any_refine || any(==(COARSEN), marks) || return identity_change(forest, ncells)
   check_max_level(forest, marks)
   for (cell, node) in enumerate(forest.active.cells)   # first split, then merge: no slot is reused within a call,
     marks[cell] == REFINE && split_cell!(forest, node)  # so the old ids stay valid for the MeshChange
   end
   any_refine && balance!(forest)
   families = mergeable_families(forest, marks)
-  isempty(families) && !any_refine && return identity_change(ncells)
+  isempty(families) && !any_refine && return identity_change(forest, ncells)
   foreach(parent -> merge_family!(forest, parent), families)
   old_cell_of_node = copy(forest.active.cell_of_node)
   update_active!(forest)

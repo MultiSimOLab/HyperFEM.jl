@@ -25,6 +25,10 @@ using Test
   end
 
   @time begin
+    include("MeshTransferTests.jl")
+  end
+
+  @time begin
     include("CouplingTransferTests.jl")
   end
 
