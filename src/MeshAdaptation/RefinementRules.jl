@@ -48,8 +48,9 @@ end
 inverse_map(m::ReferenceMap, x) = inv(m.jacobian) ⋅ (x - m.origin)
 
 # The maps of a rule: the identity, then child k into its parent. A child's vertices 1, 2 and 3 (in Gridap's local
-# order, the reference vertices (0,0), (1,0) and (0,1) of both shapes) are the images of the parent's reference vertices
-# under the affine map; for a quadrilateral the fourth vertex follows, as the new points are midpoints and the centre.
+# order, the reference vertices (0,0), (1,0) and (0,1) of both shapes) are the images of the parent's reference
+# vertices under the affine map; for a quadrilateral the fourth vertex follows, as the new points are midpoints and
+# the centre.
 function reference_maps(rule, shape)
   ξ = get_vertex_coordinates(cell_polytope(shape))
   points = (ξ..., map(p -> point_coordinates(ξ, p), new_points(rule, shape))...)

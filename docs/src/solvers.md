@@ -97,7 +97,9 @@ x, flag = solve!(m; stepping = (nsteps = 10, maxbisec = 5))
   (and the energy) are checked at Λ = 1: a skeleton term that only appears at other stages is not detected.
 - A `StaticLinearModel` with constraints solves its own linear forms (`solve!(m)`); `solve!(m, b)` and the functors
   (solve with the matrix, L2 projection) are not available yet, nor are `TransientModel`, `HarmonicModel`,
-  `L2Projector` and the transfer between meshes. A `StaggeredModel` of constrained static models is not tested.
+  `L2Projector` and the search-based transfer between two meshes (`Transfer(U_src, V_dst)`, `Coupling`) when one
+  has hanging nodes; the transfer between the meshes of an adaptation is below. A `StaggeredModel` of constrained
+  static models is not tested.
 - `HYPERFEM_CHECK_CONSTRAINTS=1` (environment) checks at every residual of the lazy backend that the state
   satisfies the constraints: for code that changes the state of a model by hand. The compiled operators evaluate at
   a filled copy of the state, so their residual does not depend on the slaves of `x`.

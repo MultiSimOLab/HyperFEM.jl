@@ -13,6 +13,8 @@ import HyperFEM.MeshAdaptation as MA
 _inside(p, ξ; tol=1e-12) = p == TRI ? (ξ[1] >= -tol && ξ[2] >= -tol && ξ[1] + ξ[2] <= 1 + tol) :
   all(k -> -tol <= ξ[k] <= 1 + tol, eachindex(ξ))
 
+_is_discontinuous(V) = MA.is_discontinuous(V, Gridap.Arrays.testitem(Gridap.CellData.get_data(get_fe_dof_basis(V))))
+
 function _check_transfer_space(V, what)
   V isa UnconstrainedFESpace || throw(ArgumentError(
     "HyperFEM: Transfer from a MeshChange: the $what space must be an UnconstrainedFESpace (got $(typeof(V)))"))
@@ -35,22 +37,36 @@ function _weight_tables(V_old, nodes_new, ldof_old, maps, polytope)
   tables, valid
 end
 
-# The new cells must be the images of their old cells: a few vertices are compared (a change of another adaptation, or
-# spaces of other meshes, give an error here and not wrong values).
+# The new cells must be the images of their old cells: every vertex of the finer cell of every relation is compared
+# with the geometry of the coarser cell at the mapped reference vertex (a change of another adaptation, or spaces of
+# other meshes, give an error here and not wrong values). First-order geometry: the coarse cell is the combination of
+# its vertices with the first-order shape functions.
 function _check_change(change, trian_old, trian_new)
+  polytope = first(Gridap.Geometry.get_polytopes(trian_new))
+  ξ = Gridap.ReferenceFEs.get_vertex_coordinates(polytope)
+  shapes = Gridap.ReferenceFEs.get_shapefuns(Gridap.ReferenceFEs.LagrangianRefFE(Float64, polytope, 1))
+  weights = [evaluate(shapes, map(m, ξ)) for m in change.maps]          # per map: fine vertex × coarse vertex
   xo, xn = get_cell_coordinates(trian_old), get_cell_coordinates(trian_new)
-  mo, mn = Gridap.Geometry.get_cell_map(trian_old), Gridap.Geometry.get_cell_map(trian_new)
-  ξ = Gridap.ReferenceFEs.get_vertex_coordinates(first(Gridap.Geometry.get_polytopes(trian_new)))
+  cell = _first_mismatch(change, weights, xo, xn)
+  cell == 0 || throw(ArgumentError("HyperFEM: Transfer: the MeshChange does not relate the meshes of the two spaces " *
+                                   "(new cell $cell)"))
+end
+
+function _first_mismatch(change, weights, xo, xn)
   ptrs, data, lcs = change.old_cells.ptrs, change.old_cells.data, change.level_change
-  ncells = length(lcs)
-  for cell in unique((1, (ncells + 1) ÷ 2, ncells)), q in ptrs[cell]:ptrs[cell+1]-1
-    m, old = reference_map(change, q), data[q]
-    fine, coarse, xfine = lcs[cell] >= 0 ? (cell, old, xn) : (old, cell, xo)
-    images = evaluate(lcs[cell] >= 0 ? mo[coarse] : mn[coarse], map(m, ξ))
-    scale = maximum(norm, xfine[fine])
-    all(k -> norm(images[k] - xfine[fine][k]) <= 1e-10 * max(scale, 1.0), eachindex(ξ)) || throw(ArgumentError(
-      "HyperFEM: Transfer: the MeshChange does not relate the meshes of the two spaces (new cell $cell)"))
+  co, cn = Gridap.Arrays.array_cache(xo), Gridap.Arrays.array_cache(xn)
+  for cell in eachindex(lcs), q in ptrs[cell]:ptrs[cell+1]-1
+    Xn = Gridap.Arrays.getindex!(cn, xn, cell)
+    Xo = Gridap.Arrays.getindex!(co, xo, data[q])
+    fine, coarse = lcs[cell] >= 0 ? (Xn, Xo) : (Xo, Xn)
+    W = weights[change.map_of[q]]
+    scale = maximum(norm, coarse)
+    for k in eachindex(fine)
+      x = sum(W[k, i] * coarse[i] for i in eachindex(coarse))
+      norm(x - fine[k]) <= 1e-10 * max(scale, 1.0) || return cell
+    end
   end
+  0
 end
 
 function _location_from_change(U_old::SingleFieldFESpace, U_new::SingleFieldFESpace, change::MeshChange)
@@ -65,11 +81,11 @@ function _location_from_change(U_old::SingleFieldFESpace, U_new::SingleFieldFESp
   nodes_old, ldof_old, ncomp_old = _nodal_layout(V_old, "old")
   ncomp == ncomp_old ||
     throw(ArgumentError("HyperFEM: Transfer: the spaces have $ncomp_old and $ncomp components"))
-  if any(<(0), change.level_change)
-    db = Gridap.Arrays.testitem(Gridap.CellData.get_data(get_fe_dof_basis(V_old)))
-    MA.is_discontinuous(V_old, db) && throw(ArgumentError(
-      "HyperFEM: Transfer: a discontinuous field cannot be transferred to coarsened cells yet"))
-  end
+  discontinuous_old, discontinuous_new = _is_discontinuous(V_old), _is_discontinuous(V_new)
+  discontinuous_old == discontinuous_new || throw(ArgumentError(
+    "HyperFEM: Transfer: the two spaces must be both continuous or both discontinuous"))
+  discontinuous_old && any(<(0), change.level_change) && throw(ArgumentError(
+    "HyperFEM: Transfer: a discontinuous field cannot be transferred to coarsened cells yet"))
   _check_change(change, trian_old, trian_new)
   polytope = first(Gridap.Geometry.get_polytopes(trian_new))
   tables, valid = _weight_tables(V_old, nodes_new, ldof_old, change.maps, polytope)
@@ -84,7 +100,7 @@ function _assemble_location(V_old, V_new, change, tables, valid, ldof_new, ldof_
   rownnz = [[count(!iszero, view(t, n, :)) for n in axes(t, 1)] for t in tables]
   nf, nfo, ndo = num_free_dofs(V_new), num_free_dofs(V_old), num_dirichlet_dofs(V_old)
   ids_new, ids_old = get_cell_dof_ids(V_new), get_cell_dof_ids(V_old)
-  cn, co = Gridap.Arrays.array_cache(ids_new), Gridap.Arrays.array_cache(ids_old)
+  cn = Gridap.Arrays.array_cache(ids_new)
   best = fill(typemax(Int32), nf)
   entry, table, node, comp = zeros(Int32, nf), zeros(Int16, nf), zeros(Int16, nf), zeros(Int8, nf)
   ptrs, lcs = change.old_cells.ptrs, change.level_change
@@ -96,8 +112,15 @@ function _assemble_location(V_old, V_new, change, tables, valid, ldof_new, ldof_
     end
   end
   all(<(typemax(Int32)), best) || error("HyperFEM: Transfer: a new dof is not reached by the MeshChange")
+  sum(Int, best) < typemax(Int32) || throw(ArgumentError("HyperFEM: Transfer: too many nonzeros for Int32 indices"))
+  _write_location(ids_old, change.old_cells.data, tables, ldof_old, best, entry, table, node, comp, nfo, ndo)
+end
+
+# The rows of the location (behind a function barrier: the cell dofs of a space are an abstract array)
+function _write_location(ids_old, data, tables, ldof_old, best, entry, table, node, comp, nfo, ndo)
+  nf = length(best)
+  co = Gridap.Arrays.array_cache(ids_old)
   column(g) = Int32(g > 0 ? g : nfo - g)
-  data = change.old_cells.data
   if all(==(1), best)
     col = Vector{Int32}(undef, nf)
     for g in 1:nf
@@ -151,7 +174,10 @@ satisfies those of the new mesh after refinement, not after coarsening (the driv
 Transfer(U_old::SingleFieldFESpace, U_new::SingleFieldFESpace, change::MeshChange) =
   Transfer(_location_from_change(U_old, U_new, change))
 
-"One transfer per field of a multi-field space, applied on the ranges of free dofs of each field."
+"""
+One transfer per field of a multi-field space, applied on the ranges of free dofs of each field. It only has
+`transfer!(y, T, x_free, x_dirichlet)` (Dirichlet values per field) and `transfer!(y, T, x_old, U_old)`.
+"""
 struct MultiFieldTransfer{T<:Tuple}
   fields::T
   source_ranges::Vector{UnitRange{Int}}
@@ -173,9 +199,17 @@ function Transfer(U_old::MultiFieldFESpace, U_new::MultiFieldFESpace, change::Me
   MultiFieldTransfer(fields, _field_ranges(U_old), _field_ranges(U_new))
 end
 
+function _checked_transfer!(y, T::Transfer, xf, xd)
+  L = T.location
+  (length(y), length(xf), length(xd)) == (L.ntargets, L.nfree, L.ndirichlet) || throw(DimensionMismatch(
+    "HyperFEM: transfer!: vectors of lengths $((length(y), length(xf), length(xd))), expected " *
+    "$((L.ntargets, L.nfree, L.ndirichlet)) (new free, old free, old Dirichlet)"))
+  transfer!(y, T, xf, xd)
+end
+
 function transfer!(y::AbstractVector, T::MultiFieldTransfer, x_free::AbstractVector, x_dirichlet)
   for (f, Tf) in enumerate(T.fields)
-    transfer!(view(y, T.target_ranges[f]), Tf, view(x_free, T.source_ranges[f]), x_dirichlet[f])
+    _checked_transfer!(view(y, T.target_ranges[f]), Tf, view(x_free, T.source_ranges[f]), x_dirichlet[f])
   end
   y
 end
@@ -187,6 +221,6 @@ end
 multi-field transfer).
 """
 transfer!(y::AbstractVector, T::Transfer, x::AbstractVector, U_old::SingleFieldFESpace) =
-  transfer!(y, T, x, get_dirichlet_dof_values(U_old))
+  _checked_transfer!(y, T, x, get_dirichlet_dof_values(U_old))
 transfer!(y::AbstractVector, T::MultiFieldTransfer, x::AbstractVector, U_old::MultiFieldFESpace) =
   transfer!(y, T, x, map(get_dirichlet_dof_values, U_old.spaces))
