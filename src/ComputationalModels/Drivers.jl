@@ -255,11 +255,9 @@ Incremental nonlinear model: `res(Λ)` and `jac(Λ)` are the forms at the stage 
 `BoundaryConditions` of `U` and `neumann` the [`NeumannConditions`](@ref) added at the load of every step.
 `backend` (`:lazy`, `:compiled` or an [`AbstractBackend`](@ref)) evaluates and assembles the forms; `injectivity`,
 `energy` and `tangent_switch` are hooks of the Newton solver; `state_updater(xh, xh⁻)` updates the physics after
-every converged step. `physics` with `t_end` (the time the load takes, from t = 0) receives
-`update_time_step!(physics, t_end ΔΛ)` before every attempt, bisections included. `constraints` are the
-constraints between the dofs of `U` on a mesh with hanging nodes (`hanging_constraints(forest, V)`, a tuple per
-field for a multi-field space): the state stays conforming (its slave dofs are the interpolation of their masters)
-whenever it is read. See [The static model](@ref) and [Meshes with hanging nodes](@ref).
+every converged step; `physics` with `t_end` receives `update_time_step!(physics, t_end ΔΛ)` before every attempt;
+`constraints` (`hanging_constraints`) keep the state conforming on meshes with hanging nodes. See
+[The static model](@ref) and [Meshes with hanging nodes](@ref).
 """
 struct StaticNonlinearModel{A,B,C,D,E,F,G,H} <: ComputationalModel
     res::A
@@ -303,11 +301,12 @@ struct StaticNonlinearModel{A,B,C,D,E,F,G,H} <: ComputationalModel
         _res = with_neumann(res(1.0), neumann, 1.0)
         _jac = jac(1.0)
         bk = constrained(as_backend(backend), constraints, U, V)
-        bk isa ConstrainedBackend && !(nls isa NewtonRaphson) && throw(ArgumentError(
-            "HyperFEM: constraints between dofs need HyperFEM's NewtonRaphson (it fills the constrained dofs of every " *
-            "increment); got $(typeof(nls))"))
-        bk isa ConstrainedBackend &&
-            check_skeleton(bk, V, _res(xh, get_fe_basis(V)), _jac(xh, get_trial_fe_basis(U), get_fe_basis(V)))
+        check_constrained_solver(bk, nls)
+        check_skeleton(bk, V) do
+            v = get_fe_basis(V)
+            e = energy === nothing ? () : (energy(1.0)(xh),)
+            (_res(xh, v), _jac(xh, get_trial_fe_basis(U), v), e...)
+        end
         assem = assembler(bk, assem_U, U, V)
         op = build_operator(bk, _res, _jac, U, V, assem, nothing)
         functionals = Ref{Any}(nothing)
@@ -435,7 +434,7 @@ function get_dirichlet_preconditioner(m::StaticNonlinearModel, Λ::Float64, ∆�
     c.projection = dirichlet_projection!(c.backend, A, b, res, jac, uh, ∆U, V, c.assem, c.projection)
     ns = projection_setup!(c.nls_cache, c.x)
     Algebra.solve!(dx, ns, b)
-    fill_slaves!(dx, c.backend, ∆U)         # the increment of the constrained dofs, with the increment of the conditions
+    fill_slaves!(dx, c.backend, ∆U)         # constrained dofs of the increment, with the increment of the conditions
     return FEFunction(∆U, dx)
 end
 #*******************************************************************************
@@ -551,10 +550,8 @@ again only when re-assembled (`Assembly = true`). `HyperFEM.ComputationalModels.
 assembles a model that has not been solved yet (to read `m.caches.K`).
 `backend` selects who assembles (see `linear_system`): `:lazy` (default), `:compiled`
 (HyperFEMKernels extension, `using HyperFEMKernels`) or an [`AbstractBackend`](@ref); `assem_U`
-is a custom Gridap assembler for the lazy backend only (see `assembler`). `constraints` are the constraints between
-the dofs of `U` on a mesh with hanging nodes (`hanging_constraints(forest, V)`; see [Meshes with hanging nodes](@ref)):
-the solution is conforming. With constraints, the solve with a given right-hand side and the two functors (solve with
-the matrix, L2 projection) are not available yet.
+is a custom Gridap assembler for the lazy backend only (see `assembler`); `constraints`: see
+[Meshes with hanging nodes](@ref).
 """
 struct StaticLinearModel{A,B,C,D,E} <: ComputationalModel
     lf::A
@@ -574,9 +571,9 @@ struct StaticLinearModel{A,B,C,D,E} <: ComputationalModel
         multi = lf isa AbstractVector
         spaces = multi ? repeat_spaces(length(lf), U0, V0) : (U0, V0)
         bk = constrained(as_backend(backend), constraints, U0, V0)
-        if bk isa ConstrainedBackend
+        check_skeleton(bk, V0) do
             v = get_fe_basis(V0)
-            check_skeleton(bk, V0, bf(get_trial_fe_basis(U0), v), (l(v) for l in (multi ? lf : (lf,)) if l isa Function)...)
+            (bf(get_trial_fe_basis(U0), v), (l(v) for l in (multi ? lf : (lf,)) if l isa Function)...)
         end
         assem = assembler(bk, assem_U, U0, V0)
         K, b, op = allocate_linear_system(bk, bf, multi ? nothing : lf, U0, V0, assem)

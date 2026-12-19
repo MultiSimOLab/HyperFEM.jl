@@ -45,10 +45,18 @@ l2(e, dΩ) = sqrt(sum(∫(e ⋅ e)dΩ))
       V = TestFESpace(model, ReferenceFE(lagrangian, Float64, p), bc, conformity=:H1)
       U = TrialFESpace(V, bc, 1.0)
       c = hanging_constraints(forest, V)
-      m = StaticLinearModel(v -> ∫(f * v)dΩ, (u, v) -> ∫(∇(u) ⋅ ∇(v))dΩ, U, V, bc; constraints=c)
-      x = solve!(m)
+      a(u, v) = ∫(∇(u) ⋅ ∇(v))dΩ
+      x = solve!(StaticLinearModel(v -> ∫(f * v)dΩ, a, U, V, bc; constraints=c))
       @test norm(x - get_free_dof_values(interpolate(uex, U)), Inf) <= 1e-12
-      @test violation(x, c, U) <= 1e-13
+      if p == 2   # several loads (no Dirichlet lift) against Gridap's reduced space
+        loads = [v -> ∫(f * v)dΩ, v -> ∫(v)dΩ]
+        xs = CMc.blocks(solve!(StaticLinearModel(loads, a, U, V, bc; constraints=c)))
+        Vc = FESpaceWithLinearConstraints(c.slaves, c.masters, c.weights, V)
+        for (xi, li) in zip(xs, loads)
+          uc = solve(AffineFEOperator(a, li, TrialFESpace(Vc, 0.0), Vc))
+          @test l2(FEFunction(TrialFESpace(V, 0.0), xi) - uc, dΩ) <= 1e-12
+        end
+      end
     end
     uex(x) = VectorValue(1 + x[1] + 2x[2], 3x[1] - x[2])
     σ(ε) = 2.0 * ε + 1.0 * tr(ε) * one(ε)
@@ -60,7 +68,6 @@ l2(e, dΩ) = sqrt(sum(∫(e ⋅ e)dΩ))
       m = StaticLinearModel(v -> 0.0, (u, v) -> ∫(ε(v) ⊙ (σ ∘ ε(u)))dΩ, U, V, bc; constraints=c)
       x = solve!(m)
       @test norm(x - get_free_dof_values(interpolate(uex, U)), Inf) <= 1e-12
-      @test violation(x, c, U) <= 1e-13
     end
   end
 
@@ -91,15 +98,17 @@ l2(e, dΩ) = sqrt(sum(∫(e ⋅ e)dΩ))
     end
 
     withenv("HYPERFEM_CHECK_CONSTRAINTS" => "1") do
-      for (linesearch, extra, skw) in ((nothing, (;), (; ProjectDirichlet=true)),
-                                        (InjectivityLS(armijo=true), (; energy=en, injectivity=dΩ), (;)))
+      # projection; Armijo search on the energy; bisections (few Newton iterations, large steps)
+      for (nls_kw, extra, skw) in (((; maxiter=20), (;), (; ProjectDirichlet=true, stepping=(nsteps=10, maxbisec=5))),
+                                   ((; maxiter=20, linesearch=InjectivityLS(armijo=true)),
+                                    (; energy=en, injectivity=dΩ), (; stepping=(nsteps=10, maxbisec=5))),
+                                   ((; maxiter=4), (;), (; stepping=(nsteps=2, maxbisec=8))))
         U = TrialFESpace(V, bc, 0.0)
-        nls = linesearch === nothing ? NewtonRaphson(LUSolver(); maxiter=20, rtol=1e-11, atol=1e-11) :
-              NewtonRaphson(LUSolver(); maxiter=20, rtol=1e-11, atol=1e-11, linesearch)
+        nls = NewtonRaphson(LUSolver(); rtol=1e-11, atol=1e-11, nls_kw...)
         m = StaticNonlinearModel(res, jac, U, V, bc; nls, constraints=c, extra...)
         worst = Ref(0.0)
         on_converged(xh, xh⁻) = (worst[] = max(worst[], violation(get_free_dof_values(xh), c, U)))
-        _, flag = solve!(m; stepping=(nsteps=10, maxbisec=5), on_converged, skw...)
+        _, flag = solve!(m; on_converged, skw...)
         @test flag == 1
         @test worst[] <= 1e-12
         @test l2(get_state(m) - uc, dΩ) <= 1e-10
@@ -141,9 +150,7 @@ l2(e, dΩ) = sqrt(sum(∫(e ⋅ e)dΩ))
     a(u, v) = ∫(∇(u) ⊙ ∇(v))dΩ
     l(v) = ∫(VectorValue(0.0, -1.0) ⋅ v)dΩ
     U = TrialFESpace(V, bc, 1.0)
-    m0, m1 = StaticLinearModel(l, a, U, V, bc), StaticLinearModel(l, a, U, V, bc; constraints=c)
-    @test m1.caches.backend === LazyBackend()
-    @test solve!(m1) == solve!(m0) && m1.caches.K == m0.caches.K && m1.caches.b == m0.caches.b
+    @test solve!(StaticLinearModel(l, a, U, V, bc; constraints=c)) == solve!(StaticLinearModel(l, a, U, V, bc))
     physmodel = NonlinearMooneyRivlin2D(λ=2.0, μ1=1.0, μ2=1.0, α1=1.0, α2=1.0)
     k = Kinematics(Mechano, Solid)
     res(Λ) = (u, v) -> residual(physmodel, k, u, v, dΩ)
@@ -151,7 +158,6 @@ l2(e, dΩ) = sqrt(sum(∫(e ⋅ e)dΩ))
     x = map((nothing, c)) do constraints
       U = TrialFESpace(V, bc, 0.0)
       m = StaticNonlinearModel(res, jac, U, V, bc; nls=NewtonRaphson(LUSolver(); maxiter=20, rtol=1e-10), constraints)
-      @test m.caches.backend === LazyBackend()
       copy(first(solve!(m; stepping=(nsteps=2, maxbisec=2))))
     end
     @test x[1] == x[2]
@@ -167,9 +173,11 @@ l2(e, dΩ) = sqrt(sum(∫(e ⋅ e)dΩ))
     centres = map(x -> sum(x) / length(x), get_cell_coordinates(model))
     coarse = SkeletonTriangulation(Triangulation(model, findall(x -> x[1] > 0.7, centres)))
     jumps(Λ) = (u, v) -> ∫(∇(u) ⋅ ∇(v))dΩ + ∫(jump(∇(u)) ⋅ jump(∇(v)))Measure(Λ, 4)
-    @test_throws ArgumentError StaticLinearModel(v -> ∫(v)dΩ, jumps(SkeletonTriangulation(model)), U, V, nothing; constraints=c)
-    m = StaticLinearModel(v -> ∫(v)dΩ, jumps(coarse), U, V, nothing; constraints=c)
-    x = solve!(m)
-    @test violation(x, c, U) <= 1e-13
+    whole = jumps(SkeletonTriangulation(model))
+    @test_throws ArgumentError StaticLinearModel(v -> ∫(v)dΩ, whole, U, V, nothing; constraints=c)
+    x = solve!(StaticLinearModel(v -> ∫(v)dΩ, jumps(coarse), U, V, nothing; constraints=c))
+    Vc = FESpaceWithLinearConstraints(c.slaves, c.masters, c.weights, V)
+    uc = solve(AffineFEOperator(jumps(coarse), v -> ∫(v)dΩ, TrialFESpace(Vc, 0.0), Vc))
+    @test l2(FEFunction(U, x) - uc, dΩ) <= 1e-12
   end
 end

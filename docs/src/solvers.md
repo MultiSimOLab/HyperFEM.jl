@@ -68,16 +68,19 @@ On a mesh refined with `MeshForest` and `adapt_mesh!` (see `HyperFEM.MeshAdaptat
 coarse edge. `hanging_constraints(forest, V)` gives these constraints and the keyword `constraints` of
 `StaticNonlinearModel` and `StaticLinearModel` imposes them. The model keeps the full space of Gridap, where the dofs
 on hanging edges (slaves) are ordinary free dofs, and solves the condensed system `Cᵀ A C`, `Cᵀ r` (`C` the matrix of
-the constraints), assembled into the full-size matrix: the rows and columns of the slaves hold only a diagonal. The
-state is filled after every change (`x[s] = Σ w x[m] + Σ w g`, with the Dirichlet values `g`), so the energy, the
-line searches, `post`, `state_updater`, `on_converged` and `get_state` always see a conforming function.
+the constraints), assembled into the full-size matrix: the rows and columns of the slaves hold only a diagonal (the
+matrix and vector of the model, `m.caches.K` and `m.caches.b`, are this condensed system). The state is filled after
+every change (`x[s] = Σ w x[m] + Σ w g`, with the Dirichlet values `g`), so the energy, the line searches, `post`,
+`state_updater`, `on_converged` and `get_state` always see a conforming function. `xh⁻` is conforming when it has a
+trial space of its own; on the space of `xh` (the default) its slaves follow the Dirichlet values of the previous
+step while the space already holds the new ones.
 
 ```julia
 forest = MeshForest(base)                  # tags of `base` first: the refined models inherit them
 adapt_mesh!(forest; refine = cells)
 model = discrete_model(forest)
 # ... spaces V, U on `model` ...
-c = hanging_constraints(forest, V)         # a tuple, one per field, for a multi-field V
+c = hanging_constraints(forest, V)         # one per field (a tuple) for a multi-field V
 m = StaticNonlinearModel(res, jac, U, V, bc; nls, constraints = c)
 x, flag = solve!(m; stepping = (nsteps = 10, maxbisec = 5))
 ```
@@ -86,10 +89,11 @@ x, flag = solve!(m; stepping = (nsteps = 10, maxbisec = 5))
   increment. Any linear solver runs on the condensed matrix; preconditioners that use the near null space
   (AMG, geometric multigrid) are not adapted to the slave rows yet.
 - Terms on a skeleton (jumps across interior faces) are rejected when their region is crossed by hanging faces:
-  Gridap's skeleton does not contain them. Skeleton terms in a region without refinement are accepted.
+  Gridap's skeleton does not contain them. Skeleton terms in a region without refinement are accepted. The forms
+  (and the energy) are checked at Λ = 1: a skeleton term that only appears at other stages is not detected.
 - A `StaticLinearModel` with constraints solves its own linear forms (`solve!(m)`); `solve!(m, b)` and the functors
   (solve with the matrix, L2 projection) are not available yet, nor are `TransientModel`, `HarmonicModel`,
-  `L2Projector` and the transfer between meshes.
+  `L2Projector` and the transfer between meshes. A `StaggeredModel` of constrained static models is not tested.
 - `HYPERFEM_CHECK_CONSTRAINTS=1` (environment) checks at every residual that the state satisfies the constraints:
   for code that changes the state of a model by hand.
 
