@@ -164,6 +164,24 @@ HyperFEM.Solvers.update_cellstate!(::ZeroStepLS, xh, dxh) = 0.0
   nls0 = NewtonRaphson(LUSolver(); maxiter=20, atol=1e-12, rtol=1e-12, verbose=0, linesearch=ZeroStepLS())
   m0 = StaticNonlinearModel(p.res, p.jac, p.U, p.V, p.bc; nls=nls0)
   @test_throws ErrorException solve!(m0; stepping=(nsteps=2, maxbisec=0), ProjectDirichlet=true)
+  # a safe load factor that tends to zero (compression against jmin = 0.9): the run ends with flag 0, not endlessly
+  model = CartesianDiscreteModel((0, 1, 0, 1), (6, 6))
+  labels = get_face_labeling(model)
+  add_tag_from_tags!(labels, "bottom", [1, 2, 5]); add_tag_from_tags!(labels, "top", [3, 4, 6])
+  dΩ = Measure(Triangulation(model), 4)
+  bc = BoundaryConditions(BoundaryCondition("bottom", [0.0, 0.0]),
+                          BoundaryCondition("top", [0.0, -0.2], HyperFEM.DiscreteModeling.EvolutionFunctions.ramp()))
+  V = TestFESpace(model, ReferenceFE(lagrangian, VectorValue{2,Float64}, 2), bc, conformity=:H1)
+  phys, kin = NonlinearMooneyRivlin2D(λ=2.0, μ1=1.0, μ2=1.0, α1=1.0, α2=1.0), Kinematics(Mechano, Solid)
+  res(Λ) = (u, v) -> residual(phys, kin, u, v, dΩ)
+  jac(Λ) = (u, du, v) -> jacobian(phys, kin, u, du, v, dΩ)
+  nlsj = NewtonRaphson(LUSolver(); maxiter=20, rtol=1e-10, verbose=0, linesearch=InjectivityLS(jmin=0.9, β=0.8))
+  mj = StaticNonlinearModel(res, jac, TrialFESpace(V, bc, 0.0), V, bc; nls=nlsj, injectivity=dΩ)
+  Λs = Float64[]
+  x, flag = @test_logs (:warn, r"injectivity bound") match_mode=:any solve!(mj; stepping=(nsteps=4, maxbisec=6),
+    ProjectDirichlet=true, presolver=(Λ, ΔΛ) -> push!(Λs, Λ))
+  @test flag == 0
+  @test length(Λs) < 30 && 0 < maximum(Λs) < 1
 end
 
 @testset "write_step: accepted steps, named by step, with the schedule; output finished on failure" begin

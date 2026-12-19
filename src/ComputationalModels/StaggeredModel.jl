@@ -439,6 +439,8 @@ struct StaggeredModel{A,B,C,D,E} <: ComputationalModel
         state⁺::Tuple{Vararg{FEFunction,N}},
         state⁻::Tuple{Vararg{FEFunction,N}}) where N
 
+        any(m -> m isa AdaptiveModel, CompModels) && throw(ArgumentError("HyperFEM: an AdaptiveModel cannot be a " *
+            "model of a StaggeredModel: the adaptive model is always the outermost one"))
         any(_has_physics, CompModels) && throw(ArgumentError("HyperFEM: a model of the StaggeredModel has " *
             "`physics`: its inner load is not the physical time; update the time step with the `presolver` of " *
             "`solve!` (Δt = T Δτ)"))

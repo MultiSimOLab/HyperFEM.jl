@@ -165,6 +165,9 @@ end
 @publish ComputationalModels  get_assemblers
 @publish ComputationalModels  StaticNonlinearModel
 @publish ComputationalModels  StaticLinearModel
+@publish ComputationalModels  AdaptiveModel
+@publish ComputationalModels  MeshAdaptivity
+@publish ComputationalModels  get_cell_states
 @publish ComputationalModels  NonlinearStepCache
 @publish ComputationalModels  LinearSystemCache
 @publish ComputationalModels  solve!
