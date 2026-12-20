@@ -244,11 +244,30 @@ The pattern of `A` enlarged with the entries the condensation writes (master–m
 and the slave diagonals, zero values: the matrix the lazy backend assembles into and condenses in place.
 """
 function constrained_pattern(A::SparseMatrixCSC{Float64}, c::Condensation)
+  # the pattern of Cᵀ S C + S (S: the pattern of A with the slave diagonals, C: `constraint_matrix`) without the
+  # products: an entry (i, j) of A with a slave i or j adds the pairs of its free masters (or of i, j themselves)
   n = size(A, 1)
-  s = Int.(c.slaves)
-  S = SparseMatrixCSC(n, n, copy(A.colptr), copy(A.rowval), ones(nnz(A))) + sparse(s, s, ones(length(s)), n, n)
-  C = constraint_matrix(c, n)
-  P = C' * S * C + S
+  rv, so = rowvals(A), c.slave_of
+  I, J = Int[], Int[]
+  for j in 1:n, q in nzrange(A, j)
+    i = rv[q]
+    ki, kj = so[i], so[j]
+    (ki == 0 && kj == 0) && continue
+    for p in (ki == 0 ? (0:0) : (c.fptrs[ki]:c.fptrs[ki+1]-1)), r in (kj == 0 ? (0:0) : (c.fptrs[kj]:c.fptrs[kj+1]-1))
+      push!(I, ki == 0 ? i : Int(c.fmasters[p]))
+      push!(J, kj == 0 ? j : Int(c.fmasters[r]))
+    end
+  end
+  for s in c.slaves   # the slave diagonals of S, also where A has no (s, s) (a field without its diagonal block)
+    k = so[s]
+    push!(I, s)
+    push!(J, s)
+    for p in c.fptrs[k]:c.fptrs[k+1]-1, r in c.fptrs[k]:c.fptrs[k+1]-1
+      push!(I, Int(c.fmasters[p]))
+      push!(J, Int(c.fmasters[r]))
+    end
+  end
+  P = SparseMatrixCSC(n, n, copy(A.colptr), copy(A.rowval), ones(nnz(A))) + sparse(I, J, ones(length(I)), n, n)
   SparseMatrixCSC(n, n, P.colptr, P.rowval, zeros(nnz(P)))
 end
 constrained_pattern(A, c::Condensation) = throw(ArgumentError(

@@ -3,8 +3,19 @@ using HyperFEM
 using HyperFEM.Solvers: InjectivityLS
 using LinearAlgebra
 using Test
+using SparseArrays
 
 const CMc = HyperFEM.ComputationalModels
+
+# the enlarged pattern of the lazy backend is that of Cᵀ S C + S (S: the pattern of A with the slave diagonals)
+function same_pattern(A, cnd)
+  n, s = size(A, 1), Int.(cnd.slaves)
+  S = SparseMatrixCSC(n, n, copy(A.colptr), copy(A.rowval), ones(nnz(A))) + sparse(s, s, ones(length(s)), n, n)
+  C = CMc.constraint_matrix(cnd, n)
+  R = C' * S * C + S
+  P = CMc.constrained_pattern(A, cnd)
+  P.colptr == R.colptr && P.rowval == R.rowval && iszero(nonzeros(P))
+end
 
 # both backends, as the simulation tests (HYPERFEM_TEST_BACKENDS, default "lazy,compiled"); :compiled is compared
 # with :lazy where it runs
@@ -55,6 +66,7 @@ l2(e, dΩ) = sqrt(sum(∫(e ⋅ e)dΩ))
       a(u, v) = ∫(∇(u) ⋅ ∇(v))dΩ
       x = solve!(StaticLinearModel(v -> ∫(f * v)dΩ, a, U, V, bc; constraints=c))
       @test norm(x - get_free_dof_values(interpolate(uex, U)), Inf) <= 1e-12
+      @test same_pattern(assemble_matrix(a, U, V), CMc.Condensation(c, U, V))
       if p == 2   # several loads (no Dirichlet lift) against Gridap's reduced space, with both backends
         loads = [v -> ∫(f * v)dΩ, v -> ∫(v)dΩ]
         Vc = FESpaceWithLinearConstraints(c.slaves, c.masters, c.weights, V)
@@ -150,6 +162,7 @@ l2(e, dΩ) = sqrt(sum(∫(e ⋅ e)dΩ))
     Vpc = FESpaceWithLinearConstraints(cp.slaves, cp.masters, cp.weights, Vp)
     Uc = MultiFieldFESpace([TrialFESpace(Vuc, gu), TrialFESpace(Vpc)])
     uc, pc = solve(AffineFEOperator(a, l, Uc, MultiFieldFESpace([Vuc, Vpc])))
+    @test same_pattern(assemble_matrix(a, U, V), CMc.Condensation((cu, cp), U, V))   # no p–p block in A
     xs = map(CONSTRAINT_TEST_BACKENDS) do backend
       x = copy(solve!(StaticLinearModel(l, a, U, V, nothing; backend, constraints=(cu, cp))))
       uh, ph = FEFunction(U, x)
