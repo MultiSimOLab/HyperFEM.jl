@@ -336,7 +336,8 @@ the step needed, the coupling errors `errors` per field after the last pass (see
 [`StaggeredStepping`](@ref) for their definition), the relaxation factors `ω` per field of the last
 pass (1 for a field without relaxation) and the time `times` spent in the solves of every field over
 the passes of the step. `nattempts` counts every attempt (accepted or rejected), `nbisect_total` the
-rejected ones, `t_solve` the wall time of the whole solve.
+rejected ones, `t_solve` the wall time of the whole solve. In an adaptive run `nattempts` also counts the
+attempts discarded at a mesh change, and the log goes on over the meshes.
 """
 mutable struct StaggeredLog
     τ::Vector{Float64}
@@ -462,7 +463,9 @@ struct StaggeredModel{A,B,C,D,E,F} <: ComputationalModel
         r = map(similar, x⁺)                     # increment of the pass (relaxation)
         r⁻ = map(similar, x⁺)                    # increment of the previous pass (Aitken)
         work = (err=fill(NaN, N), ref=zeros(N), ω=ones(N), t=zeros(N))
-        caches = (; x⁺, x⁻, xₙ, r, r⁻, work)
+        dₙ = map(s -> map(copy, _dirichlet_vectors(get_fe_space(s))), state⁻)   # lagged Dirichlet values: last
+        d⁺ = map(s -> map(copy, _dirichlet_vectors(get_fe_space(s))), state⁻)   # accepted step, and work copy
+        caches = (; x⁺, x⁻, xₙ, r, r⁻, work, dₙ, d⁺)
         apps⁻ = map((s, m) -> dirichlet_applicator(get_fe_space(s), m.dirichlet), state⁻, CompModels)
         hooks = (; state_updater, cell_states)
         A, B, C, D = typeof(CompModels), typeof(state⁺), typeof(state⁻), typeof(caches)
@@ -572,8 +575,17 @@ end
 function _start_run!(m::StaggeredModel)
     set_dirichlet0!(m)
     foreach(copyto!, m.caches.xₙ, m.caches.x⁺)
+    _keep_lagged_dirichlet!(m.caches.dₙ, m)
     nothing
 end
+
+# The Dirichlet values of the spaces of the lagged states (one vector per field of a multi-field space)
+_dirichlet_vectors(U::MultiFieldFESpace) = map(get_dirichlet_dof_values, Tuple(U.spaces))
+_dirichlet_vectors(U) = (get_dirichlet_dof_values(U),)
+_keep_lagged_dirichlet!(d, m::StaggeredModel) =
+    foreach((di, s) -> foreach(copyto!, di, _dirichlet_vectors(get_fe_space(s))), d, m.state⁻)
+_put_lagged_dirichlet!(m::StaggeredModel, d) =
+    foreach((di, s) -> foreach(copyto!, _dirichlet_vectors(get_fe_space(s)), di), d, m.state⁻)
 
 # Dirichlet values at the start of the loop (load 0, stage 0), as in earlier versions
 function set_dirichlet0!(m::StaggeredModel)
@@ -650,7 +662,9 @@ function step!(m::StaggeredModel, st::StaggeredStep, s::StaggeredStepping, relax
         return false
     end
     if fixed || ok
-        Δτnext, neasy = fixed ? (Δτ, 0) : counted_growth(s.grow, s.easy, s.neasy, st.neasy, Δτ, s.Δτmax, true, nsub)
+        # (a step repeated from the solution of another mesh, `_bisect = false`, is not counted for the growth)
+        Δτnext, neasy = fixed ? (Δτ, 0) : !_bisect ? (Δτ, st.neasy) :
+                        counted_growth(s.grow, s.easy, s.neasy, st.neasy, Δτ, s.Δτmax, true, nsub)
         st.neasy = neasy
         staggered_row(verbose, st.nsteps + 1, τ⁺raw, Δτ, nsub, w.err, w.ω, ok, Δτnext > Δτ, t)
         record!(log, τ⁺raw, Δτ, nsub, st.nbisect, w.err, w.ω, w.t)
@@ -660,7 +674,7 @@ function step!(m::StaggeredModel, st::StaggeredStep, s::StaggeredStepping, relax
         st.Δτ = Δτnext
         foreach(accept_step!, relax, states)
         post(st.τ)
-        _update_states!(m.hooks.state_updater, m, τ⁻, τ⁺)
+        _update_states!(m.hooks.state_updater, m)
         foreach(copyto!, c.xₙ, c.x⁺)
         _call(on_step, st.τ, st.Δτ, nsub)
     elseif !_bisect
@@ -693,15 +707,18 @@ function _back_to_last_step!(m::StaggeredModel, τ⁻)
 end
 
 # The state_updater of the model at an accepted step, before `xₙ` takes the new state: the lagged states hold the
-# previous accepted step (free values and Dirichlet values of its load τ⁻) during the call
-_update_states!(::Nothing, m::StaggeredModel, τ⁻, τ⁺) = nothing
-function _update_states!(f, m::StaggeredModel, τ⁻, τ⁺)
+# previous accepted step during the call (its free values and its Dirichlet values, kept in `dₙ`: a `Coupling` would
+# be evaluated with the new state of the other fields)
+_update_states!(::Nothing, m::StaggeredModel) = nothing
+function _update_states!(f, m::StaggeredModel)
     c = m.caches
+    _keep_lagged_dirichlet!(c.d⁺, m)
     foreach(copyto!, c.x⁻, c.xₙ)
-    foreach((s, a) -> TrialFESpace!(get_fe_space(s), a, τ⁻; stage=1.0), m.state⁻, m.applicators⁻)
+    _put_lagged_dirichlet!(m, c.dₙ)
     f(m.state⁺, m.state⁻)
-    foreach((s, a) -> TrialFESpace!(get_fe_space(s), a, τ⁺; stage=1.0), m.state⁻, m.applicators⁻)
+    _put_lagged_dirichlet!(m, c.d⁺)
     foreach(copyto!, c.x⁻, c.x⁺)
+    _keep_lagged_dirichlet!(c.dₙ, m)
     nothing
 end
 

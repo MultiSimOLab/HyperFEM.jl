@@ -14,7 +14,7 @@ the current mesh (a `MeshForest`) and returns its [`StaticNonlinearModel`](@ref)
 [`solve!`](@ref)`(am; adaptivity)` runs the loop of the model with mesh changes: at each one it calls `amr_setup`
 again and carries over the last accepted state, the stage and the [`get_cell_states`](@ref) of the model (and of
 the models of a staggered one); without `adaptivity` it is `solve!` of the current model. `get_state`, `get_spaces`,
-`get_cell_states` and `get_log` give those of the current model. The adaptive model owns the
+`get_cell_states` (and `get_log` of a staggered model) give those of the current model. The adaptive model owns the
 mesh: change it only through `solve!`. Build the post-processor on it. See [Adaptive runs](@ref).
 """
 mutable struct AdaptiveModel{S,M} <: ComputationalModel
@@ -81,7 +81,8 @@ _in_step(mesh, m) = true
 
 Without `adaptivity`: `solve!` of the current model with the same keywords. With `adaptivity` (a function
 `mark_cells(mesh, m, Λ)` or a [`MeshAdaptivity`](@ref)): the load loop of the model with mesh changes; the keywords
-are those of `solve!` of the model (`stepping`, `post`, `ProjectDirichlet`, `load`, …). `x` is the state on the final
+are those of `solve!` of the model (`stepping`, `post`, `ProjectDirichlet`, `load`, …; `kargsolve`, `evolτ`, … for a
+`StaggeredModel`). `x` is the state on the final
 mesh. See [Adaptive runs](@ref).
 """
 function solve!(a::AdaptiveModel; adaptivity=nothing, kwargs...)
@@ -433,6 +434,7 @@ function _transfer_state!(new::StaggeredModel, old::StaggeredModel, change, st::
     foreach(copyto!, cn.x⁺, cn.xₙ)
     foreach(copyto!, cn.x⁻, cn.xₙ)
     set_dirichlet!(new, evolτ(st.τ))
+    _keep_lagged_dirichlet!(cn.dₙ, new)
     foreach((mn, xn) -> fill_slaves!(xn, mn.caches.backend, get_trial_space(mn)), new.compmodels, cn.xₙ)
     foreach(copyto!, cn.x⁺, cn.xₙ)
     foreach(copyto!, cn.x⁻, cn.xₙ)
@@ -447,6 +449,8 @@ function _warm_start!(m::StaggeredModel, Ts, guess, st::StaggeredStep, evolτ)
     xg === nothing && return false                          # cold: from the last accepted step
     c = m.caches
     xw = map((T, x, d, xn) -> (y = similar(xn); transfer!(y, T, x, d); y), Ts, xg, dg, c.xₙ)
+    foreach(copyto!, c.x⁺, xw)                              # a `Coupling` reads the other fields at the start
+    foreach(copyto!, c.x⁻, xw)
     set_dirichlet!(m, τt)
     foreach((mi, x) -> fill_slaves!(x, mi.caches.backend, get_trial_space(mi)), m.compmodels, xw)
     τa = evolτ(st.τ)
@@ -458,6 +462,8 @@ function _warm_start!(m::StaggeredModel, Ts, guess, st::StaggeredStep, evolτ)
         r
     end)
     if !ok
+        foreach(copyto!, c.x⁺, c.xₙ)
+        foreach(copyto!, c.x⁻, c.xₙ)
         set_dirichlet!(m, τa)
         return false
     end

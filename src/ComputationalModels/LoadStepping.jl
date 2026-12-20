@@ -128,7 +128,9 @@ function step!(m::StaticNonlinearModel, st::LoadStep, stepping::LoadStepping;
     ok = nls_converged(nls)
     # growth of the increment after an easy step (grow = 1: never; shared with the time stepping)
     neasy⁻ = st.neasy
-    ∆Λnext, neasy = counted_growth(stepping.grow, stepping.easy, stepping.neasy, st.neasy, ∆Λ, stepping.ΔΛmax, ok, nls_iterations(nls))
+    # (a step started from the solution of another mesh, `_bisect = false`, is not counted for the growth)
+    ∆Λnext, neasy = _bisect ? counted_growth(stepping.grow, stepping.easy, stepping.neasy, st.neasy, ∆Λ,
+                                             stepping.ΔΛmax, ok, nls_iterations(nls)) : (∆Λ, st.neasy)
     st.neasy = neasy
     step_line(verbose, nls, st.nsteps + 1, Λ, ∆Λ, ok, time() - t_step, ∆Λnext > ∆Λ,
               _bisect ? "→ bisect" : "→ again from the last step")

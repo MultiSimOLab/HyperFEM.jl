@@ -190,8 +190,8 @@ Rules of the function and of the run:
 
 - Everything that depends on the mesh is built inside the function (spaces, measures, states, forms, Neumann terms,
   the `injectivity` measure, the `state_updater`); the function uses its argument, not an outer variable. The keyword
-  hooks of `solve!` (`presolver`, `on_bisection`, `on_converged`, `on_substep`, `on_step`) must not capture objects
-  of a mesh.
+  hooks of `solve!` (`presolver`, `on_bisection`, `on_converged`, `on_substep`, `on_step`, and those in the
+  entries of `kargsolve` of a staggered model) must not capture objects of a mesh.
 - Declare in `cell_states` every state the `state_updater` changes: an undeclared state starts again from its initial
   value at every mesh change (a warning says so). [`get_cell_states`](@ref) gives them, for the marking or the post.
   With `:step`, `mark_cells` sees the states of the last accepted step (the converged attempt has not updated them);
@@ -248,9 +248,9 @@ x, flag = solve!(m; post, adaptivity = MeshAdaptivity(mark_cells; maxchanges = 2
 With `stabilize = :step` the repeated step starts from the converged state of every field carried to the new mesh
 when the loop has a coupling tolerance and `norm = :increment` (the passes then measure the change from it), and when
 the models with an `injectivity` measure keep their bound on the path from the last accepted state; otherwise from
-the last accepted state. In both cases the passes re-establish the coupling on the new mesh to the tolerance, so
+the last accepted state. With a coupling tolerance the passes re-establish the coupling on the new mesh, so
 `max_substeps` must leave room for it: a carried state is not in equilibrium on the new mesh, and a smaller increment
-does not reduce that. A refinement of one level per mesh change means several changes at the step where a crack
+does not reduce that; the repeated step does not count for the growth of the increment. A refinement of one level per mesh change means several changes at the step where a crack
 runs; raise `maxchanges` with the maximum level. The fixed loop accepts its steps whatever the convergence; it does not
 ask `mark_cells` after a step whose inner solve failed. The relaxation history (`:aitken`, `IQNILS`) starts again on
 every mesh, and the log of the run, `get_log(m)`, covers every mesh. Fields on part of the forest, as the vacuum

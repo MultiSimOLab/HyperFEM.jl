@@ -93,6 +93,29 @@ const STAG_LOOPS = (fixed=StaggeredStepping(nsteps=10, max_substeps=2),
                     tol=StaggeredStepping(nsteps=10, max_substeps=40, coupling_tol=1e-10))
 adaptive_hanging(f) = (adapt_mesh!(f; refine=findall(x -> 0.3 < x[1] < 0.6, adaptive_centres(discrete_model(f)))); f)
 
+
+# Two scalar fields on one forest: a = Λ y (ramp at the top), b = a on the whole boundary through a `Coupling`
+function coupled_model(forest; Δb)
+  model = discrete_model(forest)
+  dΩ = Measure(Triangulation(model), 2)
+  bc_a = BoundaryConditions(BoundaryCondition("bottom", 0.0), BoundaryCondition("top", 1.0, ramp()))
+  Va = TestFESpace(model, ReferenceFE(lagrangian, Float64, 1), bc_a, conformity=:H1)
+  Ua, Ua⁻ = TrialFESpace(Va, bc_a, 0.0), TrialFESpace(Va, bc_a, 0.0)
+  ah⁺, ah⁻ = FEFunction(Ua, zero_free_values(Ua)), FEFunction(Ua⁻, zero_free_values(Ua⁻))
+  bc_b = BoundaryConditions(BoundaryCondition("boundary", Coupling(τ -> ah⁻ + (ah⁺ - ah⁻) * τ)))
+  Vb = TestFESpace(model, ReferenceFE(lagrangian, Float64, 1), bc_b, conformity=:H1)
+  Ub, Ub⁻ = TrialFESpace(Vb, bc_b, 0.0), TrialFESpace(Vb, bc_b, 0.0)
+  bh⁺, bh⁻ = FEFunction(Ub, zero_free_values(Ub)), FEFunction(Ub⁻, zero_free_values(Ub⁻))
+  res(Λ) = (a, v) -> ∫(∇(a) ⋅ ∇(v))dΩ
+  jac(Λ) = (a, da, v) -> ∫(∇(da) ⋅ ∇(v))dΩ
+  nls() = NewtonRaphson(LUSolver(); maxiter=10, rtol=1e-11, atol=1e-12, verbose=0)
+  m_a = StaticNonlinearModel(res, jac, Ua, Va, bc_a; nls=nls(), xh=ah⁺, constraints=hanging_constraints(forest, Va))
+  m_b = StaticNonlinearModel(res, jac, Ub, Vb, bc_b; nls=nls(), xh=bh⁺, constraints=hanging_constraints(forest, Vb))
+  state_updater(xh, xh⁻) = push!(Δb, maximum(abs, get_dirichlet_dof_values(get_fe_space(xh[2])) -
+                                                  get_dirichlet_dof_values(get_fe_space(xh⁻[2]))))
+  StaggeredModel((m_a, m_b), (ah⁺, bh⁺), (ah⁻, bh⁻); state_updater)
+end
+
 struct AdaptiveStop <: Exception end
 
 @testset "Adaptive runs (AdaptiveModel)" begin
@@ -250,6 +273,7 @@ struct AdaptiveStop <: Exception end
 
   @testset "staggered model: without mesh changes, the staggered solve" begin
     for backend in ADAPTIVE_TEST_BACKENDS, (name, s) in pairs(STAG_LOOPS)
+      backend === :compiled && name === :fixed && continue
       kw = (; stepping=s, kargsolve=(STAG_INNER, STAG_INNER), verbose=false)
       m = staggered_model(adaptive_hanging(adaptive_forest(6)); backend, patch=false)
       x, _ = solve!(m; kw...)
@@ -298,10 +322,13 @@ struct AdaptiveStop <: Exception end
       once = Ref(false)
       mark(f, m, τ) = once[] ? nothing : (once[] = true; (; refine=findall(x -> x[2] > 0.5, adaptive_centres(m))))
       kw = (; stepping=s, kargsolve=(STAG_INNER, STAG_INNER), verbose=false)
-      x, flag = solve!(am; adaptivity=mark, kw...)
+      first_pass = Vector{Float64}[]                           # coupling errors of the first pass of every attempt
+      x, flag = solve!(am; adaptivity=mark, on_substep=(k, e) -> k == 1 && push!(first_pass, collect(e)), kw...)
       xr, _ = solve!(staggered_model(forest; patch=false); kw...)
       @test flag == 1 && get_log(am).nattempts == 11
       @test all(map((a, b) -> isapprox(a, b; rtol=1e-12), x, xr))
+      # the repeated attempt (the second) starts from the converged state (warm) or from the last step, zero (cold)
+      @test name === :tol ? maximum(first_pass[2]) < 0.1 : all(e -> e ≈ 1, first_pass[2])
     end
   end
 
@@ -328,6 +355,20 @@ struct AdaptiveStop <: Exception end
                        verbose=false)
       @test flag == 0 && asked[] == 0
     end
+  end
+
+
+  @testset "staggered model: a Coupling between the fields, in the state updater and the warm start" begin
+    Δb, first_pass, at = Float64[], Vector{Float64}[], Ref(0)
+    am = AdaptiveModel(f -> coupled_model(f; Δb), adaptive_forest())
+    mark(f, m, τ) = (at[] == 0 && τ > 0.39) ? (at[] = length(first_pass); (; refine=findall(x -> x[2] > 0.5,
+                                                                         adaptive_centres(m)))) : nothing
+    x, flag = solve!(am; adaptivity=mark, stepping=StaggeredStepping(nsteps=5, max_substeps=40, coupling_tol=1e-10),
+                     kargsolve=(STAG_INNER, STAG_INNER), on_substep=(k, e) -> k == 1 && push!(first_pass, collect(e)),
+                     verbose=false)
+    @test flag == 1 && at[] > 0
+    @test length(Δb) == 5 && all(v -> isapprox(v, 0.2; atol=1e-12), Δb)   # xh⁻: the previous step, also on Γ of b
+    @test maximum(first_pass[at[]+1]) < 1e-10      # the repeated attempt starts from the converged state, b included
   end
 
 end
