@@ -1,6 +1,7 @@
 # Uses labelled_base, adapted_forest from DiscreteModelTests.jl.
 using HyperFEM.MeshAdaptation: DofConstraints
 using SparseArrays
+using Gridap.TensorValues: SymTensorValue
 
 # x = C x̄ + x⁰, with the Dirichlet part of the masters in x⁰.
 function constraint_operator(c::DofConstraints, n, dirichlet_values)
@@ -59,6 +60,21 @@ end
     Vc = FESpaceWithLinearConstraints(c.slaves, c.masters, c.weights, V)     # the route the docstring gives
     uc = solve(AffineFEOperator(a, l, TrialFESpace(Vc, u), Vc))
     @test all(e -> sqrt(sum(∫(e ⋅ e)dΩ)) < 1e-11, (uh - u, uc - u))
+  end
+
+  # Tensor fields: every slave has its masters (a symmetric tensor has 3 independent components in 2D), and a
+  # polynomial of the order of the space satisfies the constraints at its nodes
+  @testset "tensor fields, order $order, $T" for order in 1:2,
+      T in (SymTensorValue{2,Float64,3}, SymTensorValue{3,Float64,6}, TensorValue{2,2,Float64,4})
+    p(x) = (1 + x[1] + 2x[2])^order
+    u = T == SymTensorValue{2,Float64,3} ? (x -> SymTensorValue(p(x), -p(x), 2p(x))) :
+        T == SymTensorValue{3,Float64,6} ? (x -> SymTensorValue(p(x), -p(x), 2p(x), 1 - p(x), 3p(x), 0.5p(x))) :
+                                           (x -> TensorValue(p(x), -p(x), 2p(x), 3 - p(x)))
+    V = TestFESpace(model, ReferenceFE(lagrangian, T, order); conformity=:H1)
+    c = hanging_constraints(f, V)
+    x = get_free_dof_values(interpolate(u, V))
+    @test !isempty(c.slaves) && all(!isempty, c.masters)
+    @test maximum(k -> abs(x[c.slaves[k]] - sum(c.weights[k] .* x[c.masters[k]])), eachindex(c.slaves)) < 1e-12
   end
 
   @testset "structure of the constraints" begin

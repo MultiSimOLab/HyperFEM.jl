@@ -206,7 +206,7 @@ function add_half_edge!(rows, context, half, with_midpoint, m, reference, master
     push!(slaves, fine_dofs[s])
     for l in master_dofs
       dof_basis.dof_to_comp[l] == component || continue
-      w = values[l][component]
+      w = Gridap.TensorValues.indep_comp_getindex(values[l], component)   # Lagrangian numbering of components
       abs(w) < 1e-12 && continue                                  # zero up to round-off
       push!(masters, coarse_dofs[l])
       push!(weights, w)
