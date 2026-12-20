@@ -47,7 +47,7 @@ function TransientStepOperator(inner, structured::Bool, M, C, h::StageHistory, x
     ad = [zeros(length(d)) for d in h.gd]
     TransientStepOperator{typeof(inner),typeof(M),typeof(C),typeof(x)}(inner, structured, M, C, Int[], Int[], z(), z(), z(), false,
         StageCoefficients(1.0, 0.0, 0.0, 0.0, 1.0), h.b0, h.b1, h.b2, false, dorder, z(), ad, nothing, nothing, nothing, z(),
-        M === nothing ? Float64[] : nonzeros(M), Int[], Float64[])
+        Float64[], Int[], Float64[])
 end
 
 # the Newton fills the constrained dofs of every increment of the stage unknown

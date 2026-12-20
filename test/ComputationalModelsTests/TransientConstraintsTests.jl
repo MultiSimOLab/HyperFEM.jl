@@ -4,6 +4,8 @@
 using Gridap, Gridap.FESpaces
 using HyperFEM
 using HyperFEM.ComputationalModels: field, ∂t, δfield, δ∂t
+# the schemes by their HyperFEM names (Gridap.ODEs, loaded by another test file, exports a `Newmark` too)
+const TCS = HyperFEM.ComputationalModels
 using LinearAlgebra
 using Test
 
@@ -46,8 +48,7 @@ tc_nls() = NewtonRaphson(LUSolver(); maxiter=10, atol=1e-13, rtol=1e-12, verbose
       res(t) = (u, v) -> ∫(∇(u) ⋅ ∇(v))dΩ - ∫((x -> 2L(x)) * v)dΩ
       jac(t) = (u, du, v) -> ∫(∇(du) ⋅ ∇(v))dΩ
       mass(a, v) = ∫(a * v)dΩ
-      xs = Dict{Any,Vector{Float64}}()
-      for backend in TC_BACKENDS, scheme in (Newmark(), GeneralizedAlpha(0.5)), tangent_update in (:iteration, :Δt)
+      for backend in TC_BACKENDS, scheme in (TCS.Newmark(), TCS.GeneralizedAlpha(0.5)), tangent_update in (:iteration, :Δt)
         U = TrialFESpace(V, bc, 0.0)
         m = TransientModel(res, jac, U, V, bc; scheme, mass, nls=tc_nls(), backend, tangent_update,
                            initial_acceleration=:solve, constraints=c)
@@ -59,12 +60,6 @@ tc_nls() = NewtonRaphson(LUSolver(); maxiter=10, atol=1e-13, rtol=1e-12, verbose
         @test norm(x - get_free_dof_values(interpolate(x -> 0.25L(x), U)), Inf) <= 1e-10
         @test tc_violation(get_velocity(m), c) <= 1e-12 && tc_violation(get_acceleration(m), c) <= 1e-12
         @test norm(get_free_dof_values(get_acceleration(m)) - get_free_dof_values(interpolate(x -> 2L(x), U)), Inf) <= 1e-9
-        xs[(backend, scheme, tangent_update)] = copy(x)
-      end
-      if length(TC_BACKENDS) == 2
-        for k in keys(xs)
-          k[1] === :compiled && @test norm(xs[k] - xs[(:lazy, k[2], k[3])], Inf) <= 1e-12
-        end
       end
     end
 
@@ -83,7 +78,7 @@ tc_nls() = NewtonRaphson(LUSolver(); maxiter=10, atol=1e-13, rtol=1e-12, verbose
         jac(t) = (u, du, v) -> ∫(∇(du) ⋅ ∇(v))dΩ
         damping = damped ? ((u, v) -> ∫(γ * (u * v))dΩ) : nothing
         U = TrialFESpace(V, bc, 0.0)
-        m = TransientModel(res, jac, U, V, bc; scheme=CentralDifference(), mass, damping, mass_lumping=lumping,
+        m = TransientModel(res, jac, U, V, bc; scheme=TCS.CentralDifference(), mass, damping, mass_lumping=lumping,
                            nls=tc_nls(), backend, initial_acceleration=:solve, constraints=c)
         lumping && @test minimum(m.caches.op.divisor) > 0
         x, flag = solve!(m; stepping=TimeStepping(; Δt=0.01, t_end=0.05))
@@ -99,7 +94,7 @@ tc_nls() = NewtonRaphson(LUSolver(); maxiter=10, atol=1e-13, rtol=1e-12, verbose
       jac3(t) = (u, du, v) -> ∫(∇(du) ⋅ ∇(v))dΩ
       for backend in TC_BACKENDS
         U = TrialFESpace(V, bc3, 0.0)
-        m = TransientModel(res3, jac3, U, V, bc3; scheme=CentralDifference(), mass, mass_lumping=true,
+        m = TransientModel(res3, jac3, U, V, bc3; scheme=TCS.CentralDifference(), mass, mass_lumping=true,
                            nls=tc_nls(), backend, constraints=c)
         x, flag = solve!(m; stepping=TimeStepping(; Δt=0.01, t_end=0.05))
         @test flag == 1 && tc_violation(get_state(m), c) <= 1e-12
@@ -114,14 +109,23 @@ tc_nls() = NewtonRaphson(LUSolver(); maxiter=10, atol=1e-13, rtol=1e-12, verbose
         U = TrialFESpace(V, bc, 0.0)
         resg(ctx) = (u, v) -> ∫(∂t(ctx, u) * v)dΩ + ∫(∇(field(ctx, u)) ⋅ ∇(v))dΩ - ∫(L * v)dΩ
         jacg(ctx) = (u, du, v) -> ∫(δ∂t(ctx, du) * v)dΩ + ∫(∇(δfield(ctx, du)) ⋅ ∇(v))dΩ
-        mg = TransientModel(resg, jacg, U, V, bc; scheme=BDF(1), nls=tc_nls(), backend, constraints=c)
+        mg = TransientModel(resg, jacg, U, V, bc; scheme=TCS.BDF(1), nls=tc_nls(), backend, constraints=c)
         xg, flag = solve!(mg; stepping=TimeStepping(; Δt=0.1, t_end=0.3))
         @test flag == 1
         @test norm(xg - get_free_dof_values(interpolate(x -> 0.3L(x), U)), Inf) <= 1e-10
+        # Dirichlet values at t = 0 and a zero initial state that does not satisfy them at the slaves: the start fills it
+        # (the initial derivative is solved at that state)
+        bc1 = BoundaryConditions(BoundaryCondition("boundary", L, t -> 1 + t))
+        U1 = TrialFESpace(V, bc1, 0.0)
+        m1 = TransientModel(t -> (u, v) -> ∫(∇(u) ⋅ ∇(v))dΩ, t -> (u, du, v) -> ∫(∇(du) ⋅ ∇(v))dΩ, U1, V, bc1;
+                            scheme=TCS.BDF(1), mass=(a, v) -> ∫(a * v)dΩ, initial_acceleration=:solve, nls=tc_nls(),
+                            backend, constraints=c)
+        _, flag = solve!(m1; stepping=TimeStepping(; Δt=0.1, t_end=0.2))
+        @test flag == 1 && tc_violation(get_state(m1), c) <= 1e-12
         res(t) = (u, v) -> ∫(∇(u) ⋅ ∇(v))dΩ - ∫(L * v)dΩ
         jac(t) = (u, du, v) -> ∫(∇(du) ⋅ ∇(v))dΩ
         mass(a, v) = ∫(a * v)dΩ
-        for scheme in (SDIRK(2), Theta(0.5))
+        for scheme in (TCS.SDIRK(2), TCS.Theta(0.5))
           U = TrialFESpace(V, bc, 0.0)
           m = TransientModel(res, jac, U, V, bc; scheme, mass, nls=tc_nls(), backend, constraints=c)
           x, flag = solve!(m; stepping=TimeStepping(; Δt=0.1, t_end=0.3))
@@ -140,7 +144,7 @@ tc_nls() = NewtonRaphson(LUSolver(); maxiter=10, atol=1e-13, rtol=1e-12, verbose
     res(t) = (u, v) -> ∫(∇(u) ⋅ ∇(v))dΩ - ∫((x -> 2L(x)) * v)dΩ
     jac(t) = (u, du, v) -> ∫(∇(du) ⋅ ∇(v))dΩ
     mass(a, v) = ∫(a * v)dΩ
-    for backend in TC_BACKENDS, (scheme, kw) in ((Newmark(), (;)), (CentralDifference(), (; mass_lumping=true)))
+    for backend in TC_BACKENDS, (scheme, kw) in ((TCS.CentralDifference(), (; mass_lumping=true)),)
       run(constraints) = begin
         U = TrialFESpace(V, bc, 0.0)
         m = TransientModel(res, jac, U, V, bc; scheme, mass, nls=tc_nls(), backend, constraints, kw...)

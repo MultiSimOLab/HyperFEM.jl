@@ -158,7 +158,7 @@ end
 # With the Dirichlet values `g` given per field (a vector of the history: the velocity with its own Dirichlet values,
 # the stage unknown with the values of the unknown, which differ from those of the trial space during a stage)
 fill_slaves!(x, ::AbstractBackend, g::AbstractVector{<:AbstractVector{<:Real}}) = x
-function fill_slaves!(x::AbstractVector, b::ConstrainedBackend, g::AbstractVector{<:AbstractVector{<:Real}})
+function fill_slaves!(x, b::ConstrainedBackend, g::AbstractVector{<:AbstractVector{<:Real}})
   c = b.condensation
   for f in eachindex(c.franges)
     isempty(c.franges[f]) || _fill_field!(x, c, c.franges[f], g[f])
@@ -550,9 +550,14 @@ function zero_slave_diagonal!(d::Vector{Float64}, M::SparseMatrixCSC, b::Constra
   d
 end
 
+zero_slave_diagonal!(d::Vector{Float64}, M, ::ConstrainedBackend) = throw(ArgumentError(
+  "HyperFEM: constraints between dofs need a SparseMatrixCSC mass matrix (got $(typeof(M)))"))
+
 # Positions of the slave diagonals in the stored entries of `A` (none without constraints)
 slave_positions(A, ::AbstractBackend) = Int[]
 slave_positions(A::SparseMatrixCSC, b::ConstrainedBackend) = [_position(A, s, s) for s in b.condensation.slaves]
+slave_positions(A, ::ConstrainedBackend) = throw(ArgumentError(
+  "HyperFEM: constraints between dofs need a SparseMatrixCSC tangent (got $(typeof(A)))"))
 
 # The divisor of an explicit stage with a lumped mass: the lumped mass itself, 1 at the slaves (their masses are
 # zero; the condensed residual is zero there and the slaves are filled after the stage)
