@@ -372,4 +372,18 @@ struct AdaptiveStop <: Exception end
     @test maximum(first_pass[at[]+1]) < 1e-10      # the repeated attempt starts from the converged state, b included
   end
 
+
+  @testset "staggered model: relaxed states keep the hanging-node constraints" begin
+    for relaxation in (0.5, :aitken, :iqnils)
+      m = staggered_model(adaptive_hanging(adaptive_forest(6)); patch=false)
+      solve!(m; stepping=StaggeredStepping(; nsteps=4, max_substeps=2, relaxation), kargsolve=(STAG_INNER, STAG_INNER),
+             verbose=false)
+      @test all(map(m.compmodels, m.caches.x⁺) do mi, x
+        y = copy(x)
+        HyperFEM.ComputationalModels.fill_slaves!(y, mi.caches.backend, get_trial_space(mi))
+        norm(y - x, Inf) <= 1e-14 * norm(x, Inf)
+      end)
+    end
+  end
+
 end

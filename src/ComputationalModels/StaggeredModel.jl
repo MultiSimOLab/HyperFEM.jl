@@ -13,7 +13,8 @@ After the solve of the field in pass `k` the driver sets `x_k = x_{k-1} + ω r_k
 state of the last accepted step). `NoRelaxation` is the plain staggered iteration (ω = 1, the state is
 not touched); `FixedRelaxation(ω)` a constant factor (written as a `Real` in [`StaggeredStepping`](@ref));
 [`Aitken`](@ref) the dynamic one; [`IQNILS`](@ref) a quasi-Newton update built from the passes of the step
-(not a scalar factor). Only the free values are relaxed. When the model of the field has an
+(not a scalar factor). Only the free values are relaxed (the slaves of hanging nodes are then filled from their
+masters). When the model of the field has an
 `injectivity` measure and its Newton uses `InjectivityLS`, ω is cut by the injectivity step of that line
 search along `ω r_k`, so that the relaxed state does not invert elements.
 """
@@ -738,6 +739,7 @@ function pass!(m::StaggeredModel, k::Int, stevol, τ⁺, relax::Tuple, states::T
         flag = solve!(mi; load=stevol, kw...)[2]
         w.t[i] += time() - t0
         w.ω[i] = relax!(rl, st, mi, k, w.ω[i], x⁺, x⁻, r, r⁻)
+        rl isa NoRelaxation || _fill_slaves!(mi, x⁺)      # a relaxed state keeps the hanging-node constraints
         if errnorm === :residual
             R = coupling_residual_norm(mi)
             k == 1 && (w.ref[i] = R)
@@ -751,6 +753,10 @@ function pass!(m::StaggeredModel, k::Int, stevol, τ⁺, relax::Tuple, states::T
     foreach(copyto!, c.x⁻, c.x⁺)
     return flags
 end
+
+# Slaves of a relaxed state from its masters (no-op without constraints): the next models read it during the passes
+_fill_slaves!(m::StaticNonlinearModel, x) = (fill_slaves!(x, m.caches.backend, get_trial_space(m)); nothing)
+_fill_slaves!(m::ComputationalModel, x) = nothing
 
 # Getters
 get_state(m::StaggeredModel) = m.state⁺
