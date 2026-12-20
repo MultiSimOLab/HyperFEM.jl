@@ -94,6 +94,27 @@ filled(x, c, U, V) = CMt.fill_slaves!(x, CMt.Condensation(c, U, V), U)
     filled(y, hanging_constraints(forest, V2), U2, V2)
     @test norm(y - get_free_dof_values(interpolate([transfer_u(2), pfun], U2)), Inf) <= 1e-12
   end
+
+  # The rows of the Dirichlet dofs of the new space (the history of the transient driver): exact after refining, the
+  # nodal values after coarsening; the rows of the free dofs are those of `Transfer`
+  @testset "Dirichlet rows ($shape, order $p)" for shape in (:quad, :tri), p in 1:2
+    forest = transfer_forest(shape)
+    w = transfer_u(p)
+    Uo = transfer_spaces(forest, p)[2]
+    wo = interpolate_everywhere(w, Uo)
+    for marks in ((; refine=findall(x -> x[1] > 0.75, transfer_centres(forest))),
+                  (; coarsen=findall(x -> x[1] < 0.5 || x[1] > 0.75, transfer_centres(forest))))
+      change = adapt_mesh!(forest; marks...)
+      Un = transfer_spaces(forest, p)[2]
+      T, D, ranges = CMt._free_and_dirichlet_transfers(Uo, Un, change)
+      L = Transfer(Uo, Un, change).location
+      @test all(f -> getfield(T.location, f) == getfield(L, f), fieldnames(typeof(L)))
+      d = zero(get_dirichlet_dof_values(Un))
+      CMt.transfer!(d, D[1], get_free_dof_values(wo), get_dirichlet_dof_values(wo))
+      @test norm(d - get_dirichlet_dof_values(interpolate_everywhere(w, Un)), Inf) <= 1e-12
+      Uo, wo = Un, interpolate_everywhere(w, Un)
+    end
+  end
 end
 
 const QUADRATURE_TEST_BACKENDS =
