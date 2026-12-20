@@ -10,12 +10,12 @@ using HyperFEM.Solvers: InjectivityLS
     AdaptiveModel(mesh) do mesh … end
 
 A model on a mesh that changes during the run (adaptive mesh refinement). `amr_setup(mesh)` builds the problem on
-the current mesh (a `MeshForest`) and returns its [`StaticNonlinearModel`](@ref) or [`StaggeredModel`](@ref).
-[`solve!`](@ref)`(am; adaptivity)` runs the loop of the model with mesh changes: at each one it calls `amr_setup`
-again and carries over the last accepted state, the stage and the [`get_cell_states`](@ref) of the model (and of
-the models of a staggered one); without `adaptivity` it is `solve!` of the current model. `get_state`, `get_spaces`,
-`get_cell_states` (and `get_log` of a staggered model) give those of the current model. The adaptive model owns the
-mesh: change it only through `solve!`. Build the post-processor on it. See [Adaptive runs](@ref).
+the current mesh (a `MeshForest`) and returns its [`StaticNonlinearModel`](@ref), [`StaggeredModel`](@ref) or
+[`TransientModel`](@ref). [`solve!`](@ref)`(am; adaptivity)` runs the loop of the model with mesh changes: at each one
+it calls `amr_setup` again and carries over the last accepted state (the whole history of a transient model), the
+stage and the [`get_cell_states`](@ref); without `adaptivity` it is `solve!` of the current model. `get_state`,
+`get_spaces`, `get_cell_states`, `get_log`, `get_velocity`, … give those of the current model. The adaptive model owns
+the mesh: change it only through `solve!`. Build the post-processor on it. See [Adaptive runs](@ref).
 """
 mutable struct AdaptiveModel{S,M} <: ComputationalModel
     setup::S
@@ -37,16 +37,20 @@ get_applicators(a::AdaptiveModel) = get_applicators(a.model)
 get_measure(a::AdaptiveModel) = get_measure(a.model)
 get_cell_states(a::AdaptiveModel) = get_cell_states(a.model)
 get_log(a::AdaptiveModel) = get_log(a.model)
+get_velocity(a::AdaptiveModel) = get_velocity(a.model)
+get_acceleration(a::AdaptiveModel) = get_acceleration(a.model)
+get_previous_state(a::AdaptiveModel) = get_previous_state(a.model)
+get_energies(a::AdaptiveModel) = get_energies(a.model)
 
 """
     MeshAdaptivity(mark_cells; stabilize=:step, maxchanges=10)
 
 Options of `solve!(am::AdaptiveModel; adaptivity)` (a function alone: the defaults). `mark_cells(mesh, m, Λ)` gets
 the model of the current mesh with a converged solution at Λ and returns `nothing` or `(; refine, coarsen)`, cells of
-the current mesh (for a [`StaggeredModel`](@ref), Λ is the stage τ of its loop). After a mesh change,
-`stabilize = :step` solves the step again on the new mesh (from the converged solution carried over, if it keeps the
-injectivity bound of the line search; a staggered model with a coupling tolerance and `norm = :increment` does the
-same, otherwise it starts from the last accepted step) and asks `mark_cells` again;
+the current mesh (for a [`StaggeredModel`](@ref), Λ is the stage τ of its loop; for a [`TransientModel`](@ref), the
+time). After a mesh change, `stabilize = :step` solves the step again on the new mesh (from the converged solution
+carried over, if it keeps the injectivity bound of the line search; a staggered model with a coupling tolerance and
+`norm = :increment` does the same; otherwise, and always in time, from the last accepted step) and asks again;
 `stabilize = :none` accepts the step on the old mesh and asks again before the next step. `maxchanges` limits the
 mesh changes between two accepted steps (with a warning). See [Adaptive runs](@ref).
 """
@@ -71,7 +75,7 @@ apply_marks!(mesh, marks) = throw(ArgumentError(
     "HyperFEM: `mark_cells` must return `nothing` or a NamedTuple `(; refine, coarsen)`; got $(typeof(marks))"))
 
 # Mesh and model in step: the model was built on the current mesh (its first field may live on part of it)
-_in_step(mesh::MeshForest, m::StaticNonlinearModel) =
+_in_step(mesh::MeshForest, m::Union{StaticNonlinearModel,TransientModel}) =
     is_active_model(mesh, get_background_model(get_triangulation(field_spaces(m.spaces[2])[1])))
 _in_step(mesh::MeshForest, m::StaggeredModel) = all(mi -> _in_step(mesh, mi), m.compmodels)
 _in_step(mesh, m) = true
@@ -93,7 +97,7 @@ function solve!(a::AdaptiveModel; adaptivity=nothing, kwargs...)
 end
 
 _adaptive_solve!(a::AdaptiveModel, m::ComputationalModel, ad; kwargs...) = throw(ArgumentError("HyperFEM: " *
-    "adaptive runs are available for StaticNonlinearModel and StaggeredModel; the function returned a " *
+    "adaptive runs are available for StaticNonlinearModel, StaggeredModel and TransientModel; the function returned a " *
     "$(nameof(typeof(m)))"))
 
 mutable struct _AdaptiveRun
@@ -217,8 +221,8 @@ function _change_mesh!(a::AdaptiveModel, old::ComputationalModel, change, guess,
     new = try
         _recipe_model(a.setup(a.mesh))
     catch
-        @error "HyperFEM: the function of the AdaptiveModel failed after the mesh was changed at Λ = $(st.Λ): the " *
-               "mesh is the new one and the model the old one"
+        @error "HyperFEM: the function of the AdaptiveModel failed after the mesh was changed at " *
+               "$(_stage_name(st)) = $(_change_stage(st, guess)): the mesh is the new one and the model the old one"
         rethrow()
     end
     _same_kind(new, old) || throw(ArgumentError("HyperFEM: the function of the AdaptiveModel returned a " *
@@ -244,11 +248,14 @@ _kind(m::StaggeredModel) = "StaggeredModel of $(length(m.compmodels)) models"
 _kind(m) = string(nameof(typeof(m)))
 _same_kind(new::StaticNonlinearModel, old::StaticNonlinearModel) = true
 _same_kind(new::StaggeredModel, old::StaggeredModel) = length(new.compmodels) == length(old.compmodels)
+_same_kind(new::TransientModel, old::TransientModel) = typeof(new.scheme) == typeof(old.scheme)
 _same_kind(new, old) = false
 _stage_name(::LoadStep) = "Λ"
 _stage_name(::StaggeredStep) = "τ"
+_stage_name(::TimeStep) = "t"
 _change_stage(st::LoadStep, guess) = guess === nothing ? st.Λ : guess[3]
 _change_stage(st::StaggeredStep, guess) = guess === nothing ? st.τ : guess[3]
+_change_stage(st::TimeStep, guess) = st.t
 
 _transfer_all_cell_states!(new, old, change) =
     _transfer_cell_states!(get_cell_states(new), get_cell_states(old), change)
@@ -478,3 +485,112 @@ end
 
 _nls(m::StaticNonlinearModel) = m.caches.nls
 _nls(m) = nothing
+
+#------------------------------- Transient models -------------------------------
+
+function _check_cell_states(m::TransientModel)
+    m.state_updater === nothing || m.hooks.cell_states !== nothing || @warn "HyperFEM: the model has a " *
+        "`state_updater` but no `cell_states`: its states at quadrature points start again from their initial value " *
+        "at every mesh change. Declare them with `cell_states = …` in the model."
+    m.history === nothing || @warn "HyperFEM: the `history` object of the model starts again at every mesh change"
+    nothing
+end
+
+function _adaptive_solve!(a::AdaptiveModel, m::TransientModel, ad::MeshAdaptivity; stepping,
+    ProjectDirichlet::Bool=false, load=identity, post=_NO_POST, presolver=nothing, on_bisection=nothing,
+    on_reject=nothing, on_converged=nothing)
+
+    stepping = as_time_stepping(stepping)
+    _check_adaptive_post(a, post)
+    _check_cell_states(m)
+    reset!(post)
+    try
+        flagconv = 1
+        t_run = time()
+        st = _start_run!(m, stepping, load)
+        run = _AdaptiveRun(0, 0, false, false, false)
+        Δtrange = Ref((Inf, 0.0))
+        while !finished(st, stepping)
+            status = _advance!(a, a.model, st, stepping, ad, run, Δtrange;
+                               ProjectDirichlet, load, post, presolver, on_bisection, on_reject, on_converged)
+            if status === :exhausted
+                @warn "Time loop exhausted (bisections, rejections or Δt below Δtmin)"
+                flagconv = 0
+                break
+            end
+        end
+        verbose = nls_verbosity(a.model.caches.nls)
+        run_summary_t(verbose, a.model, st, Δtrange[], time() - t_run)
+        verbose >= 1 && @printf("mesh changes: %d\n", run.total)
+        vtk_save(post)
+        return a.model.caches.x, flagconv
+    finally
+        _close_writers(post; quiet=true)
+    end
+end
+
+# The steps of a transient model on one mesh (see the static method). The repeated step of `stabilize = :step` starts
+# from the last accepted step (the predictor of the scheme on the carried history), as the time control proposes it.
+function _advance!(a::AdaptiveModel, m::TransientModel, st::TimeStep, stepping, ad::MeshAdaptivity,
+    run::_AdaptiveRun, Δtrange; load, post, kwargs...)
+
+    change = Ref{Any}(nothing)
+    accept = ad.stabilize === :step ? (t -> (change[] = _ask(a, m, t, ad, run)) === nothing) : nothing
+    while !finished(st, stepping)
+        if run.recheck
+            run.recheck = false
+            change[] = _ask(a, m, st.t, ad, run)
+        else
+            if step!(m, st, stepping; load, post, _accept=accept, kwargs...)
+                run.in_step = 0
+                Δtrange[] = (min(Δtrange[][1], st.Δt_prev), max(Δtrange[][2], st.Δt_prev))
+                ad.stabilize === :none && !finished(st, stepping) && (change[] = _ask(a, m, st.t, ad, run))
+            end
+            change[] === nothing && exhausted(st, stepping) && return :exhausted
+        end
+        if change[] !== nothing
+            _change_mesh!(a, m, change[], nothing, st, ad, run; load, post, verbose=nls_verbosity(m.caches.nls))
+            return :changed
+        end
+    end
+    return :finished
+end
+
+# The history of the last accepted step tₙ (`st.t`) on the new mesh: every vector with its own Dirichlet values (the
+# prescribed ones evaluated again at their times, those of the velocities and accelerations transferred), the steps
+# and the energies of the run; `initialize!` is not called again. The prescribed values are functions of (x, t).
+function _transfer_state!(new::TransientModel, old::TransientModel, change, st::TimeStep, load)
+    Uo, U = old.spaces[1], new.spaces[1]
+    ho, h, c = old.hist, new.hist, new.caches
+    T, D, ranges = _free_and_dirichlet_transfers(Uo, U, change)
+    for (x, xo, g) in ((h.xn, ho.xn, ho.gdn), (h.xnm1, ho.xnm1, ho.gdnm1), (h.vn, ho.vn, ho.vdn), (h.an, ho.an, ho.adn),
+                       (h.ẋn, ho.ẋn, ho.ẋdn), (h.ẋnm1, ho.ẋnm1, ho.ẋdnm1))
+        _transfer_history!(x, T, xo, g)
+    end
+    for (d, xo, g) in ((h.vdn, ho.vn, ho.vdn), (h.adn, ho.an, ho.adn), (h.ẋdn, ho.ẋn, ho.ẋdn), (h.ẋdnm1, ho.ẋnm1, ho.ẋdnm1))
+        foreach(i -> _checked_transfer!(d[i], D[i], view(xo, ranges[i]), g[i]), eachindex(D))
+    end
+    t, t1 = st.t, st.t - st.Δt_prev                      # tₙ, tₙ₋₁ (h.Δt⁻ is set at the start of a step)
+    h.nstored, h.Δt⁻, h.Δt⁻⁻, h.c0 = ho.nstored, ho.Δt⁻, ho.Δt⁻⁻, ho.c0
+    if ho.nstored >= 2                                   # uₙ₋₂ (quadratic predictor): the Dirichlet values of its time
+        t2 = t1 - ho.Δt⁻⁻
+        TrialFESpace!(Uo, old.applicators[1], load(t2); stage=t2)
+        _transfer_history!(h.xnm2, T, ho.xnm2, _dirichlet_values(Uo))
+        TrialFESpace!(U, new.applicators[1], load(t2); stage=t2)
+        fill_slaves!(h.xnm2, c.backend, _dirichlet_values(U))
+    end
+    if ho.nstored >= 1
+        TrialFESpace!(U, new.applicators[1], load(t1); stage=t1)
+        _dcopy!(h.gdnm1, _dirichlet_values(U))
+    end
+    TrialFESpace!(U, new.applicators[1], load(t); stage=t)
+    _dcopy!(h.gdn, _dirichlet_values(U))
+    _fill_history!(new)
+    c.x .= h.xn
+    e, eo = c.energies, old.caches.energies
+    e.K, e.Π, e.W, e.K0, e.Π0, e.tracked = eo.K, eo.Π, eo.W, eo.K0, eo.Π0, eo.tracked
+    return T
+end
+
+_transfer_history!(x, T::Transfer, xo, g) = _checked_transfer!(x, T, xo, g[1])
+_transfer_history!(x, T::MultiFieldTransfer, xo, g) = transfer!(x, T, xo, g)

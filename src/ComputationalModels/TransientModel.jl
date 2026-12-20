@@ -242,7 +242,8 @@ level, turned into the incremental functional of the stage whose gradient is the
 (`stage_energy`) for the Armijo line search and the hybrid tangent; on the general level that
 functional is the user's `stage_energy(ctx) = y -> …` on the stage FE function. `constraints`
 (`hanging_constraints`) keep the state, the velocity and the acceleration conforming on meshes with hanging nodes, as
-in `StaticNonlinearModel` (the explicit scheme with a lumped mass then needs order 1).
+in `StaticNonlinearModel` (the explicit scheme with a lumped mass then needs order 1); `cell_states`, the states at
+quadrature points that an [`AdaptiveModel`](@ref) carries to a new mesh.
 """
 struct TransientModel{R,J,S<:TimeScheme,SP,D,N,AP,H<:StageHistory,C,HK,MF,PH,IN,UH} <: ComputationalModel
     res::R
@@ -274,7 +275,7 @@ struct TransientModel{R,J,S<:TimeScheme,SP,D,N,AP,H<:StageHistory,C,HK,MF,PH,IN,
         xh::FEFunction=FEFunction(U, zero_free_values(U)), vh=nothing, initial_acceleration::Symbol=:zero,
         nls::NonlinearSolver=NewtonRaphson(LUSolver(); maxiter=10, rtol=1.e-8, verbose=1),
         backend=:lazy, assem_U=nothing, neumann=nothing, injectivity=nothing, energy=nothing, tangent_switch=nothing,
-        kinetic=nothing, stage_energy=nothing, track_energies::Bool=false, constraints=nothing)
+        kinetic=nothing, stage_energy=nothing, track_energies::Bool=false, constraints=nothing, cell_states=nothing)
 
         if internal !== nothing
             Base.depwarn("`TransientModel(…; internal)` is deprecated: use `state_updater` for the physics of the " *
@@ -345,7 +346,7 @@ struct TransientModel{R,J,S<:TimeScheme,SP,D,N,AP,H<:StageHistory,C,HK,MF,PH,IN,
         structured && stage_energy !== nothing && error("HyperFEM: the stage energy is derived from `energy` on the structured level; `stage_energy` is for the general level")
         !structured && energy !== nothing && stage_energy === nothing && @warn "HyperFEM: on the general level the stored energy is reported only; the energy of the line searches needs `stage_energy(ctx)`"
         hooks = (injectivity=_injectivity_hook(injectivity), energy=energy, stage_energy=stage_energy, kinetic=kinetic,
-                 tangent_switch=tangent_switch, track_energies=track_energies)
+                 tangent_switch=tangent_switch, track_energies=track_energies, cell_states=cell_states)
         mop = _model_operator(hooks, spaces, stepop, structured)
         nls_cache = instantiate_caches(y, nls, mop)
         if structured
@@ -482,6 +483,7 @@ The FE function over the history `uₙ` (`ctx.u⁻` of the forms): during `post`
 step) the state the step started from; after `step!` the last accepted state (the history is committed).
 """
 get_previous_state(m::TransientModel) = m.hist.un
+get_cell_states(m::TransientModel) = m.hooks.cell_states
 
 #*******************************************************************************
 #    					 Energies and verbose output
@@ -590,7 +592,7 @@ rejection the state, the time, the Dirichlet values and the history are those of
 """
 function step!(m::TransientModel, st::TimeStep, stepping::TimeControl;
     ProjectDirichlet::Bool=false, load=identity, post=_NO_POST, presolver=nothing, on_bisection=nothing,
-    on_reject=nothing, on_converged=nothing)
+    on_reject=nothing, on_converged=nothing, _accept=nothing)
 
     U = m.spaces[1]
     h = m.hist
@@ -648,6 +650,14 @@ function step!(m::TransientModel, st::TimeStep, stepping::TimeControl;
     if ok
         _field_np1!(x, s, h, y, Δt)
         _dcopy!(_dirichlet_values(U), h.gd)
+        if _accept !== nothing && !_accept(t)
+            # an adaptive run changes the mesh (`_accept(t)` asks at uₙ₊₁): back to tₙ, the step is solved again on
+            # the new mesh; neither a bisection nor a rejection
+            x .= h.xn
+            y === x || fill!(y, zero(eltype(y)))
+            _dcopy!(_dirichlet_values(U), h.gdn)
+            return false
+        end
         en.tracked && _work_increment!(en, m, tn, t)
         post(t)
         if m.state_updater !== nothing || on_converged !== nothing
@@ -982,12 +992,8 @@ function solve!(m::TransientModel; stepping, ProjectDirichlet::Bool=false, load=
         c = m.caches
         nls, x = c.nls, c.x
         verbose = nls_verbosity(nls)
-        nls_reset!(nls)
         t_run = time()
-        st = TimeStep(stepping)
-        stepping isa AdaptiveStepping && !has_error_estimate(m.scheme) &&
-            error("HyperFEM: $(typeof(m.scheme)) has no local error estimate; use TimeStepping")
-        initialize!(m, st; load)
+        st = _start_run!(m, stepping, load)
 
         flagconv = 1
         Δtmin, Δtmax = Inf, 0.0
@@ -1007,6 +1013,16 @@ function solve!(m::TransientModel; stepping, ProjectDirichlet::Bool=false, load=
     finally
         _close_writers(post; quiet=true)     # on failure or interruption (no-op after vtk_save)
     end
+end
+
+# The start of a run (also of an adaptive run): the time step of `stepping` and the history at its start
+function _start_run!(m::TransientModel, stepping::TimeControl, load)
+    nls_reset!(m.caches.nls)
+    st = TimeStep(stepping)
+    stepping isa AdaptiveStepping && !has_error_estimate(m.scheme) &&
+        error("HyperFEM: $(typeof(m.scheme)) has no local error estimate; use TimeStepping")
+    initialize!(m, st; load)
+    st
 end
 
 """

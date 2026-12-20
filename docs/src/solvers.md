@@ -212,8 +212,8 @@ Rules of the function and of the run:
   collection. VTKHDF files hold one mesh and are not available in an adaptive run.
 - Build the Newton solver outside the function, so that its log and the summary of the run cover every mesh. A refined Gmsh mesh keeps the
   boundary of the base mesh (new vertices are midpoints).
-- Adaptive runs are available for `StaticNonlinearModel` and `StaggeredModel`; without `adaptivity`, `solve!(m)` is
-  the solve of the current model.
+- Adaptive runs are available for `StaticNonlinearModel`, `StaggeredModel` and `TransientModel`; without
+  `adaptivity`, `solve!(m)` is the solve of the current model.
 
 ### Staggered models
 
@@ -261,6 +261,51 @@ runs; raise `maxchanges` with the maximum level. The fixed loop accepts its step
 ask `mark_cells` after a step whose inner solve failed. The relaxation history (`:aitken`, `IQNILS`) starts again on
 every mesh, and the log of the run, `get_log(m)`, covers every mesh. Fields on part of the forest, as the vacuum
 around a solid, are not supported in an adaptive run.
+
+### Transient models
+
+The function may return a [`TransientModel`](@ref) (see [Transient problems](transient.md)), always with the same
+scheme. `mark_cells(forest, m, t)` gets the time t of the step. At a mesh change the whole history of the scheme is
+carried over at the last accepted time tₙ: the state, the velocity and the acceleration (or the rate of a first-order
+scheme), the earlier states of the multistep schemes and the last time increments, each vector with its own
+Dirichlet values. The prescribed values are evaluated again at their times on the new mesh (they must be a function
+of the position and the time); those of the velocity and the acceleration are carried. The model is not initialised
+again: no new initial acceleration, and the energies of `track_energies` go on (a mesh change adds a small jump to
+the balance). The time control goes on as well: the next increment of `AdaptiveStepping` is the one it proposed on the
+old mesh.
+
+```julia
+m = AdaptiveModel(forest) do forest
+  model = discrete_model(forest)
+  dΩ = Measure(Triangulation(model), 2)
+  V = TestFESpace(model, ReferenceFE(lagrangian, Float64, 1), bc, conformity = :H1)
+  U = TrialFESpace(V, bc, 0.0)
+  res(t) = (u, v) -> ∫(c^2 * (∇(u) ⋅ ∇(v)))dΩ
+  jac(t) = (u, du, v) -> ∫(c^2 * (∇(du) ⋅ ∇(v)))dΩ
+  mass(a, v) = ∫(a * v)dΩ
+  TransientModel(res, jac, U, V, bc; scheme = Newmark(), mass, nls, xh = interpolate(u0, U),
+                 vh = interpolate(v0, U), constraints = hanging_constraints(forest, V))
+end
+
+mark_cells(forest, m, t) = round(Int, t / Δt) % 5 == 0 ? marks_at_the_front(forest, get_state(m)) : nothing
+x, flag = solve!(m; stepping = TimeStepping(Δt = Δt, t_end = 10.0),
+                 adaptivity = MeshAdaptivity(mark_cells; stabilize = :none))
+```
+
+With `stabilize = :step` a step that changes the mesh is solved again from tₙ with the same increment, starting from
+the predictor of the scheme on the carried history; the discarded attempt is neither a bisection nor a rejection of
+`AdaptiveStepping`. With `stabilize = :none` (the usual choice for waves) the step is kept and the next one starts on
+the new mesh. Some remarks:
+
+- The vectors of the history are carried as fields (exact after refinement, nodal interpolation after coarsening):
+  coarsening behind a wave removes what the coarse mesh cannot hold, so the marking should leave a margin around the
+  front, and coarsen only where the solution is flat. A margin also avoids a mesh that changes back and forth
+  between two levels at every step (hysteresis is a matter of the marking).
+- An explicit scheme (`CentralDifference`) on a refined mesh is limited by the critical increment of its smallest
+  cells (the CFL condition, h/c for the wave equation): choose Δt for the finest level that the marking allows. The
+  driver does not check it, and a too large increment makes the solution grow without bound.
+- `get_velocity`, `get_acceleration`, `get_previous_state` and `get_energies` of the adaptive model give those of
+  the current model. A user `history` object of the model starts again at every mesh change (a warning says so).
 
 ## Solvers for large problems
 

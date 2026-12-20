@@ -70,7 +70,9 @@ function _first_mismatch(change, weights, xo, xn)
   0
 end
 
-function _location_from_change(U_old::SingleFieldFESpace, U_new::SingleFieldFESpace, change::MeshChange)
+# `dirichlet`: also the location of the Dirichlet dofs of the new space (a second one, from the same tables)
+function _location_from_change(U_old::SingleFieldFESpace, U_new::SingleFieldFESpace, change::MeshChange;
+                               dirichlet::Bool=false)
   V_old = _check_transfer_space(_base_space(U_old), "old")
   V_new = _check_transfer_space(_base_space(U_new), "new")
   trian_old, trian_new = get_triangulation(V_old), get_triangulation(V_new)
@@ -90,16 +92,19 @@ function _location_from_change(U_old::SingleFieldFESpace, U_new::SingleFieldFESp
   _check_change(change, trian_old, trian_new)
   polytope = first(Gridap.Geometry.get_polytopes(trian_new))
   tables, valid = _weight_tables(V_old, nodes_new, ldof_old, change.maps, polytope)
-  _assemble_location(V_old, V_new, change, tables, valid, ldof_new, ldof_old, ncomp)
+  free = _assemble_location(V_old, V_new, change, tables, valid, ldof_new, ldof_old, ncomp, 1)
+  dirichlet || return free
+  free, _assemble_location(V_old, V_new, change, tables, valid, ldof_new, ldof_old, ncomp, -1)
 end
 
-# Every free dof of the new space takes one row: from the relation (new cell, old cell) whose table row has the fewest
-# nonzeros (a unit row, an exact copy, wins; ties: the first cell). Columns in the [free; Dirichlet] numbering of the
-# old space.
-function _assemble_location(V_old, V_new, change, tables, valid, ldof_new, ldof_old, ncomp)
+# Every free dof (`sign = 1`; Dirichlet dof: `sign = -1`) of the new space takes one row: from the relation (new cell,
+# old cell) whose table row has the fewest nonzeros (a unit row, an exact copy, wins; ties: the first cell). Columns in
+# the [free; Dirichlet] numbering of the old space.
+function _assemble_location(V_old, V_new, change, tables, valid, ldof_new, ldof_old, ncomp, sign::Int)
   nmaps = length(change.maps)
   rownnz = [[count(!iszero, view(t, n, :)) for n in axes(t, 1)] for t in tables]
-  nf, nfo, ndo = num_free_dofs(V_new), num_free_dofs(V_old), num_dirichlet_dofs(V_old)
+  nf = sign > 0 ? num_free_dofs(V_new) : num_dirichlet_dofs(V_new)
+  nfo, ndo = num_free_dofs(V_old), num_dirichlet_dofs(V_old)
   ids_new, ids_old = get_cell_dof_ids(V_new), get_cell_dof_ids(V_old)
   cn = Gridap.Arrays.array_cache(ids_new)
   best = fill(typemax(Int32), nf)
@@ -109,11 +114,11 @@ function _assemble_location(V_old, V_new, change, tables, valid, ldof_new, ldof_
     idn = Gridap.Arrays.getindex!(cn, ids_new, cell)
     for q in ptrs[cell]:ptrs[cell+1]-1
       t = (lcs[cell] >= 0 ? 0 : nmaps) + change.map_of[q]
-      _rows_of_cell!(best, entry, table, node, comp, idn, ldof_new, valid[t], rownnz[t], q, t, ncomp)
+      _rows_of_cell!(best, entry, table, node, comp, idn, ldof_new, valid[t], rownnz[t], q, t, ncomp, sign)
     end
   end
   all(<(typemax(Int32)), best) || error("HyperFEM: Transfer: a new dof is not reached by the MeshChange")
-  sum(Int, best) < typemax(Int32) || throw(ArgumentError("HyperFEM: Transfer: too many nonzeros for Int32 indices"))
+  sum(Int, best; init=0) < typemax(Int32) || throw(ArgumentError("HyperFEM: Transfer: too many nonzeros for Int32 indices"))
   _write_location(ids_old, change.old_cells.data, tables, ldof_old, best, entry, table, node, comp, nfo, ndo)
 end
 
@@ -151,11 +156,11 @@ function _write_location(ids_old, data, tables, ldof_old, best, entry, table, no
   PointLocation(rowptr, col, val, nf, nfo, ndo, count(==(1), best))
 end
 
-function _rows_of_cell!(best, entry, table, node, comp, idn, ldof_new, valid, rownnz, q, t, ncomp)
+function _rows_of_cell!(best, entry, table, node, comp, idn, ldof_new, valid, rownnz, q, t, ncomp, sign)
   @inbounds for n in eachindex(valid)
     valid[n] || continue
     for c in 1:ncomp
-      g = idn[ldof_new[n, c]]
+      g = sign * idn[ldof_new[n, c]]
       (g > 0 && rownnz[n] < best[g]) || continue
       best[g], entry[g], table[g], node[g], comp[g] = rownnz[n], q, t, n, c
     end
@@ -174,6 +179,14 @@ satisfies those of the new mesh after refinement, not after coarsening (the driv
 """
 Transfer(U_old::SingleFieldFESpace, U_new::SingleFieldFESpace, change::MeshChange) =
   Transfer(_location_from_change(U_old, U_new, change))
+
+# The transfers of the free dofs and, field by field, of the Dirichlet dofs of the new space, with the ranges of the
+# free dofs of each old field: the history of the transient driver (velocities and accelerations, whose Dirichlet
+# values are not prescribed values that can be evaluated again)
+function _free_and_dirichlet_transfers(U_old::SingleFieldFESpace, U_new::SingleFieldFESpace, change::MeshChange)
+  free, dir = _location_from_change(U_old, U_new, change; dirichlet=true)
+  Transfer(free), [Transfer(dir)], [1:num_free_dofs(U_old)]
+end
 
 """
 One transfer per field of a multi-field space, applied on the ranges of free dofs of each field. It only has
@@ -198,6 +211,16 @@ function Transfer(U_old::MultiFieldFESpace, U_new::MultiFieldFESpace, change::Me
                         "$(length(U_new.spaces)) fields"))
   fields = Tuple(Transfer(Uo, Un, change) for (Uo, Un) in zip(U_old.spaces, U_new.spaces))
   MultiFieldTransfer(fields, _field_ranges(U_old), _field_ranges(U_new))
+end
+
+function _free_and_dirichlet_transfers(U_old::MultiFieldFESpace, U_new::MultiFieldFESpace, change::MeshChange)
+  length(U_old.spaces) == length(U_new.spaces) ||
+    throw(ArgumentError("HyperFEM: Transfer: the spaces have $(length(U_old.spaces)) and " *
+                        "$(length(U_new.spaces)) fields"))
+  locs = [_location_from_change(Uo, Un, change; dirichlet=true) for (Uo, Un) in zip(U_old.spaces, U_new.spaces)]
+  ranges = _field_ranges(U_old)
+  MultiFieldTransfer(Tuple(Transfer(l[1]) for l in locs), ranges, _field_ranges(U_new)), [Transfer(l[2]) for l in locs],
+    ranges
 end
 
 function _checked_transfer!(y, T::Transfer, xf, xd)
