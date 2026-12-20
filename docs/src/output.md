@@ -160,5 +160,6 @@ In a run of an [`AdaptiveModel`](@ref) the mesh changes between steps. Build the
 model, and read the mesh of the step from the state: `uh = get_state(post)`, `Ω = get_triangulation(uh)`. At a mesh
 change the writers of the old mesh are closed and `write_step` opens them on the new one, so every step is written
 on its own mesh, in one collection, with the history and the step numbers continuous. Measures of the callback are
-built from `Ω` at every written step (cheap). VTKHDF (one file, one mesh) is not available in an adaptive run. See
-[Adaptive runs](@ref).
+built from `Ω` at every written step (cheap). VTKHDF (one file, one mesh) is not available in an adaptive run. For a
+staggered model `get_state(post)` is the tuple of the states; the post-processors of the inner models (in `kargsolve`)
+would stay on the first mesh. See [Adaptive runs](@ref).

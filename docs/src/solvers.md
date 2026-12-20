@@ -190,7 +190,8 @@ Rules of the function and of the run:
 
 - Everything that depends on the mesh is built inside the function (spaces, measures, states, forms, Neumann terms,
   the `injectivity` measure, the `state_updater`); the function uses its argument, not an outer variable. The keyword
-  hooks of `solve!` (`presolver`, `on_bisection`, `on_converged`) must not capture objects of a mesh.
+  hooks of `solve!` (`presolver`, `on_bisection`, `on_converged`, `on_substep`, `on_step`, and those in the
+  entries of `kargsolve` of a staggered model) must not capture objects of a mesh.
 - Declare in `cell_states` every state the `state_updater` changes: an undeclared state starts again from its initial
   value at every mesh change (a warning says so). [`get_cell_states`](@ref) gives them, for the marking or the post.
   With `:step`, `mark_cells` sees the states of the last accepted step (the converged attempt has not updated them);
@@ -206,8 +207,55 @@ Rules of the function and of the run:
   collection. VTKHDF files hold one mesh and are not available in an adaptive run.
 - Build the Newton solver outside the function, so that its log and the summary of the run cover every mesh. A refined Gmsh mesh keeps the
   boundary of the base mesh (new vertices are midpoints).
-- Adaptive runs are available for `StaticNonlinearModel`; without `adaptivity`, `solve!(m)` is the solve of the
-  current model.
+- Adaptive runs are available for `StaticNonlinearModel` and `StaggeredModel`; without `adaptivity`, `solve!(m)` is
+  the solve of the current model.
+
+### Staggered models
+
+The function may return a [`StaggeredModel`](@ref): the whole coupled problem on the current mesh, with every field
+on the forest and one `constraints = hanging_constraints(forest, V)` per inner model. The keywords of `solve!` are
+those of the staggered solve (`stepping`, `kargsolve`, …). The mesh changes only between steps of the staggered loop,
+never between its passes: `mark_cells(forest, m, τ)` gets the staggered model and the stage τ of the step, and
+`get_state(m)` is the tuple of the states. At a mesh change every field is carried over, and so are the
+`cell_states` of the staggered model and of its inner models. The history of the problem is updated by the
+`state_updater` of the staggered model (see [Staggered (partitioned) models](staggered.md)), once per accepted step:
+a step that is solved again does not update it.
+
+```julia
+m = AdaptiveModel(forest) do forest
+  # spaces Vu, Vd, trial spaces and their lagged copies, states uh⁺, uh⁻, dh⁺, dh⁻, history H on the forest…
+  m_u = StaticNonlinearModel(res_u, jac_u, Uu, Vu, bc_u; nls = nls_u, xh = uh⁺,
+                             constraints = hanging_constraints(forest, Vu))
+  m_d = StaticNonlinearModel(res_d, jac_d, Ud, Vd, bc_d; nls = nls_d, xh = dh⁺,
+                             constraints = hanging_constraints(forest, Vd))
+  state_updater(xh, xh⁻) = update_state!((H, e) -> (true, drive(H, e)), H, ε(xh[1]))
+  StaggeredModel((m_u, m_d), (uh⁺, dh⁺), (uh⁻, dh⁻); state_updater, cell_states = H)
+end
+
+function mark_cells(forest, m, τ)                       # refine where the damage exceeds 0.5, up to level 4
+  _, dh = get_state(m)
+  dΩ = Measure(get_triangulation(dh), 2)
+  d = get_array(∫(dh)dΩ) ./ get_array(∫(1.0)dΩ)
+  level = cell_level(forest)
+  (; refine = findall(i -> d[i] > 0.5 && level[i] < 4, eachindex(d)))
+end
+
+inner = (stepping = (nsteps = 1, maxbisec = 0),)
+x, flag = solve!(m; post, adaptivity = MeshAdaptivity(mark_cells; maxchanges = 20), kargsolve = (inner, inner),
+                 stepping = StaggeredStepping(nsteps = 100, max_substeps = 200, coupling_tol = 1e-4))
+```
+
+With `stabilize = :step` the repeated step starts from the converged state of every field carried to the new mesh
+when the loop has a coupling tolerance and `norm = :increment` (the passes then measure the change from it), and when
+the models with an `injectivity` measure keep their bound on the path from the last accepted state; otherwise from
+the last accepted state. With a coupling tolerance the passes re-establish the coupling on the new mesh, so
+`max_substeps` must leave room for it: a carried state is not in equilibrium on the new mesh, and a smaller increment
+does not reduce that; a step repeated from the carried converged state does not count for the growth of the
+increment. A refinement of one level per mesh change means several changes at the step where a crack
+runs; raise `maxchanges` with the maximum level. The fixed loop accepts its steps whatever the convergence; it does not
+ask `mark_cells` after a step whose inner solve failed. The relaxation history (`:aitken`, `IQNILS`) starts again on
+every mesh, and the log of the run, `get_log(m)`, covers every mesh. Fields on part of the forest, as the vacuum
+around a solid, are not supported in an adaptive run.
 
 ## Solvers for large problems
 

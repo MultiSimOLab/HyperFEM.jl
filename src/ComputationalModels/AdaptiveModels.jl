@@ -10,10 +10,11 @@ using HyperFEM.Solvers: InjectivityLS
     AdaptiveModel(mesh) do mesh … end
 
 A model on a mesh that changes during the run (adaptive mesh refinement). `amr_setup(mesh)` builds the problem on
-the current mesh (a `MeshForest`) and returns its [`StaticNonlinearModel`](@ref). [`solve!`](@ref)`(am; adaptivity)`
-runs the load loop with mesh changes: at each one it calls `amr_setup` again and carries over the last accepted
-state, the stage and the [`get_cell_states`](@ref) of the model; without `adaptivity` it is `solve!` of the current
-model. `get_state`, `get_spaces` and `get_cell_states` give those of the current model. The adaptive model owns the
+the current mesh (a `MeshForest`) and returns its [`StaticNonlinearModel`](@ref) or [`StaggeredModel`](@ref).
+[`solve!`](@ref)`(am; adaptivity)` runs the loop of the model with mesh changes: at each one it calls `amr_setup`
+again and carries over the last accepted state, the stage and the [`get_cell_states`](@ref) of the model (and of
+the models of a staggered one); without `adaptivity` it is `solve!` of the current model. `get_state`, `get_spaces`,
+`get_cell_states` (and `get_log` of a staggered model) give those of the current model. The adaptive model owns the
 mesh: change it only through `solve!`. Build the post-processor on it. See [Adaptive runs](@ref).
 """
 mutable struct AdaptiveModel{S,M} <: ComputationalModel
@@ -35,14 +36,17 @@ get_spaces(a::AdaptiveModel) = get_spaces(a.model)
 get_applicators(a::AdaptiveModel) = get_applicators(a.model)
 get_measure(a::AdaptiveModel) = get_measure(a.model)
 get_cell_states(a::AdaptiveModel) = get_cell_states(a.model)
+get_log(a::AdaptiveModel) = get_log(a.model)
 
 """
     MeshAdaptivity(mark_cells; stabilize=:step, maxchanges=10)
 
 Options of `solve!(am::AdaptiveModel; adaptivity)` (a function alone: the defaults). `mark_cells(mesh, m, Λ)` gets
 the model of the current mesh with a converged solution at Λ and returns `nothing` or `(; refine, coarsen)`, cells of
-the current mesh. After a mesh change, `stabilize = :step` solves the step again on the new mesh (from the converged
-solution carried over, if it keeps the injectivity bound of the line search) and asks `mark_cells` again;
+the current mesh (for a [`StaggeredModel`](@ref), Λ is the stage τ of its loop). After a mesh change,
+`stabilize = :step` solves the step again on the new mesh (from the converged solution carried over, if it keeps the
+injectivity bound of the line search; a staggered model with a coupling tolerance and `norm = :increment` does the
+same, otherwise it starts from the last accepted step) and asks `mark_cells` again;
 `stabilize = :none` accepts the step on the old mesh and asks again before the next step. `maxchanges` limits the
 mesh changes between two accepted steps (with a warning). See [Adaptive runs](@ref).
 """
@@ -69,6 +73,7 @@ apply_marks!(mesh, marks) = throw(ArgumentError(
 # Mesh and model in step: the model was built on the current mesh (its first field may live on part of it)
 _in_step(mesh::MeshForest, m::StaticNonlinearModel) =
     is_active_model(mesh, get_background_model(get_triangulation(field_spaces(m.spaces[2])[1])))
+_in_step(mesh::MeshForest, m::StaggeredModel) = all(mi -> _in_step(mesh, mi), m.compmodels)
 _in_step(mesh, m) = true
 
 """
@@ -76,7 +81,8 @@ _in_step(mesh, m) = true
 
 Without `adaptivity`: `solve!` of the current model with the same keywords. With `adaptivity` (a function
 `mark_cells(mesh, m, Λ)` or a [`MeshAdaptivity`](@ref)): the load loop of the model with mesh changes; the keywords
-are those of `solve!` of the model (`stepping`, `post`, `ProjectDirichlet`, `load`, …). `x` is the state on the final
+are those of `solve!` of the model (`stepping`, `post`, `ProjectDirichlet`, `load`, …; `kargsolve`, `evolτ`, … for a
+`StaggeredModel`). `x` is the state on the final
 mesh. See [Adaptive runs](@ref).
 """
 function solve!(a::AdaptiveModel; adaptivity=nothing, kwargs...)
@@ -87,7 +93,8 @@ function solve!(a::AdaptiveModel; adaptivity=nothing, kwargs...)
 end
 
 _adaptive_solve!(a::AdaptiveModel, m::ComputationalModel, ad; kwargs...) = throw(ArgumentError("HyperFEM: " *
-    "adaptive runs are available for StaticNonlinearModel; the function returned a $(nameof(typeof(m)))"))
+    "adaptive runs are available for StaticNonlinearModel and StaggeredModel; the function returned a " *
+    "$(nameof(typeof(m)))"))
 
 mutable struct _AdaptiveRun
     in_step::Int       # mesh changes since the last accepted step
@@ -107,7 +114,7 @@ function _check_adaptive_post(a::AdaptiveModel, post)
     nothing
 end
 
-function _check_cell_states(m::StaticNonlinearModel)
+function _check_cell_states(m::Union{StaticNonlinearModel,StaggeredModel})
     m.hooks.state_updater === nothing || m.hooks.cell_states !== nothing || @warn "HyperFEM: the model has a " *
         "`state_updater` but no `cell_states`: its states at quadrature points start again from their initial value " *
         "at every mesh change. Declare them with `cell_states = …` in the model."
@@ -180,7 +187,8 @@ function _advance!(a::AdaptiveModel, m::StaticNonlinearModel, st::LoadStep, step
         end
         if change[] !== nothing
             _change_mesh!(a, m, change[], guess[], st, ad, run;
-                          load=get(kwargs, :load, identity), post=get(kwargs, :post, _NO_POST))
+                          load=get(kwargs, :load, identity), post=get(kwargs, :post, _NO_POST),
+                          verbose=nls_verbosity(m.caches.nls))
             return :changed
         end
     end
@@ -205,7 +213,7 @@ _dirichlet_copies(U::MultiFieldFESpace) = map(Ui -> copy(get_dirichlet_dof_value
 _dirichlet_copies(U) = copy(get_dirichlet_dof_values(U))
 
 # The only place where the model of the adaptive model is replaced
-function _change_mesh!(a::AdaptiveModel, old::StaticNonlinearModel, change, guess, st::LoadStep, ad, run; load, post)
+function _change_mesh!(a::AdaptiveModel, old::ComputationalModel, change, guess, st, ad, run; load, post, verbose)
     new = try
         _recipe_model(a.setup(a.mesh))
     catch
@@ -213,21 +221,51 @@ function _change_mesh!(a::AdaptiveModel, old::StaticNonlinearModel, change, gues
                "mesh is the new one and the model the old one"
         rethrow()
     end
-    new isa StaticNonlinearModel || throw(ArgumentError("HyperFEM: the function of the AdaptiveModel returned a " *
-        "$(nameof(typeof(new))) on the new mesh and a StaticNonlinearModel on the first one"))
+    _same_kind(new, old) || throw(ArgumentError("HyperFEM: the function of the AdaptiveModel returned a " *
+        "$(_kind(new)) on the new mesh and a $(_kind(old)) on the first one"))
     T = _transfer_state!(new, old, change, st, load)
-    _transfer_cell_states!(get_cell_states(new), get_cell_states(old), change)
+    _transfer_all_cell_states!(new, old, change)
+    _continue_log!(new, old)
     run.warm = guess !== nothing && _warm_start!(new, T, guess, st, load)
     _close_writers(post; quiet=false)          # writers are bound to a triangulation: reopened on the new mesh
     a.model = new
     run.in_step += 1
     run.total += 1
     run.recheck = ad.stabilize === :none
-    if nls_verbosity(new.caches.nls) >= 1
-        @printf("  mesh changed at Λ = %.4f (%s): %d -> %d cells\n", guess === nothing ? st.Λ : guess[3],
+    if verbose >= 1
+        @printf("  mesh changed at %s = %.4f (%s): %d -> %d cells\n", _stage_name(st), _change_stage(st, guess),
                 ad.stabilize === :step ? "the step is solved again" : "the step is kept", num_old_cells(change),
                 num_cells(a.mesh))
     end
+    nothing
+end
+
+_kind(m::StaggeredModel) = "StaggeredModel of $(length(m.compmodels)) models"
+_kind(m) = string(nameof(typeof(m)))
+_same_kind(new::StaticNonlinearModel, old::StaticNonlinearModel) = true
+_same_kind(new::StaggeredModel, old::StaggeredModel) = length(new.compmodels) == length(old.compmodels)
+_same_kind(new, old) = false
+_stage_name(::LoadStep) = "Λ"
+_stage_name(::StaggeredStep) = "τ"
+_change_stage(st::LoadStep, guess) = guess === nothing ? st.Λ : guess[3]
+_change_stage(st::StaggeredStep, guess) = guess === nothing ? st.τ : guess[3]
+
+_transfer_all_cell_states!(new, old, change) =
+    _transfer_cell_states!(get_cell_states(new), get_cell_states(old), change)
+function _transfer_all_cell_states!(new::StaggeredModel, old::StaggeredModel, change)
+    _transfer_cell_states!(get_cell_states(new), get_cell_states(old), change)
+    foreach((n, o) -> _transfer_cell_states!(get_cell_states(n), get_cell_states(o), change), new.compmodels,
+            old.compmodels)
+end
+
+# The record of the run goes on in the model of the new mesh
+_continue_log!(new, old) = nothing
+function _continue_log!(new::StaggeredModel, old::StaggeredModel)
+    n, o = new.log, old.log
+    for f in (:τ, :Δτ, :nsub, :nbisect, :errors, :ω, :times)
+        append!(getfield(n, f), getfield(o, f))
+    end
+    n.nattempts, n.nbisect_total = o.nattempts, o.nbisect_total
     nothing
 end
 
@@ -270,24 +308,173 @@ function _warm_start!(m::StaticNonlinearModel, T, guess, st::LoadStep, load)
     TrialFESpace!(U, app, load(Λt); stage=Λt)
     fill_slaves!(xw, c.backend, U)                        # the start is checked as Newton will see it
     TrialFESpace!(U, app, load(st.Λ); stage=st.Λ)
-    _admissible_start(c.nls, m, xw, st.Λ, Λt, load) || return false
+    _admissible_start(c.nls, m, c.x⁻, xw, Λ -> TrialFESpace!(U, app, load(Λ); stage=Λ), st.Λ, Λt) || return false
     c.x .= xw
     return true
 end
 
-_admissible_start(nls::NewtonRaphson, m, xw, Λ, Λt, load) = _admissible_start(nls.linesearch, m, xw, Λ, Λt, load)
-_admissible_start(::Any, m, xw, Λ, Λt, load) = true
-function _admissible_start(ls::InjectivityLS, m::StaticNonlinearModel, xw, Λ, Λt, load)
+# `xa` is the last accepted state, `set!(Λ)` puts the Dirichlet values of Λ in the trial space of the model
+_admissible_start(nls::NewtonRaphson, m, xa, xw, set!, Λ, Λt) =
+    _admissible_start(nls.linesearch, m, xa, xw, set!, Λ, Λt)
+_admissible_start(::Any, m, xa, xw, set!, Λ, Λt) = true
+function _admissible_start(ls::InjectivityLS, m::StaticNonlinearModel, xa, xw, set!, Λ, Λt)
     inj = m.hooks.injectivity
     inj === nothing && return true
-    U, app = m.spaces[1], m.applicators[1]
-    uh = _frozen_field(U, m.caches.x⁻, inj[2])                 # the last accepted state, Dirichlet values of Λ
-    TrialFESpace!(U, app, load(Λt); stage=Λt)
+    U = m.spaces[1]
+    uh = _frozen_field(U, xa, inj[2])                          # the last accepted state, Dirichlet values of Λ
+    set!(Λt)
     uw = _frozen_field(U, xw, inj[2])                          # the start, Dirichlet values of Λt
-    TrialFESpace!(U, app, load(Λ); stage=Λ)
+    set!(Λ)
     injectivity_step(inj[1], uh, uw - uh, ls.β, ls.jmin) >= 1
 end
 
 # An FE function (of one field) that does not follow later changes of the Dirichlet values of its space
 _frozen_field(U::MultiFieldFESpace, x, i::Int) = _frozen_field(U.spaces[i], restrict_to_field(U, x, i), nothing)
 _frozen_field(U, x, ::Nothing) = FEFunction(U, copy(x), copy(get_dirichlet_dof_values(U)))
+
+#------------------------------- Staggered models -------------------------------
+
+function _adaptive_solve!(a::AdaptiveModel, m::StaggeredModel, ad::MeshAdaptivity;
+    stepping=(nsteps=20, nsubsteps=1, maxbisec=15), presolver=nothing, evolτ=t -> max(min(t, 1.0), 0.0),
+    verbose=true, kargsolve=ntuple(_ -> (;), length(m.compmodels)), on_substep=nothing, on_step=nothing,
+    post=_NO_POST)
+
+    N = length(m.compmodels)
+    length(kargsolve) == N || error("HyperFEM: `kargsolve` has $(length(kargsolve)) entries for $N models")
+    s = staggered_stepping(stepping)
+    relax = _relaxations(s.relaxation, N)
+    v = Int(verbose)
+    _check_adaptive_post(a, post)
+    _check_cell_states(m)
+    reset!(m.log)
+    reset!(post)
+    try
+        _start_run!(m)
+        flagconv = 1
+        st = StaggeredStep(s)
+        run = _AdaptiveRun(0, 0, false, false, false)
+        t_run = time()
+        staggered_header(v, s)
+        while !finished(st, s)
+            status = _advance!(a, a.model, st, s, relax, ad, run;
+                               presolver, evolτ, kargsolve, on_substep, on_step, post, verbose=v)
+            if status === :maxbisec
+                @warn "Maximum number of bisections reached"
+                flagconv = 0
+                break
+            end
+            status === :failed && (flagconv = 0)
+        end
+        log = a.model.log
+        log.t_solve = time() - t_run
+        staggered_summary(v, st, log)
+        v >= 1 && @printf("mesh changes: %d\n", run.total)
+        vtk_save(post)
+        return a.model.caches.x⁺, flagconv
+    finally
+        _close_writers(post; quiet=true)
+    end
+end
+
+# The steps of a staggered model on one mesh (see the static method). A step counts as accepted when the step counter
+# advanced (the fixed loop accepts a step whose inner solve failed: status :failed). The repeated step of
+# `stabilize = :step` starts from the discarded converged state with a coupling tolerance and `norm = :increment`
+# (the passes then measure the change from it); otherwise from the last accepted step.
+function _advance!(a::AdaptiveModel, m::StaggeredModel, st::StaggeredStep, s::StaggeredStepping, relax,
+    ad::MeshAdaptivity, run::_AdaptiveRun; evolτ, post, verbose, kwargs...)
+
+    states = map(relaxation_state, relax, m.caches.x⁺)       # the relaxation history starts again on every mesh
+    warmable = !fixed_loop(s) && s.norm === :increment
+    change = Ref{Any}(nothing)
+    guess = Ref{Any}(nothing)     # free values and Dirichlet values of every field, load and stage of the attempt
+    accept = ad.stabilize === :step ? function (τ)
+        change[] = _ask(a, m, τ, ad, run)
+        change[] === nothing && return true
+        guess[] = warmable ? (map(copy, m.caches.x⁺), map(mi -> _dirichlet_copies(get_trial_space(mi)), m.compmodels),
+                              τ, evolτ(τ)) : (nothing, nothing, τ, evolτ(τ))
+        return false
+    end : nothing
+    status = :finished
+    while !finished(st, s)
+        if run.recheck
+            run.recheck = false
+            change[] = _ask(a, m, st.τ, ad, run)
+        else
+            warm = run.warm
+            run.warm = false
+            before = st.nsteps
+            ok = step!(m, st, s, relax, states; evolτ, post, verbose, _accept=accept, _bisect=!warm, kwargs...)
+            if st.nsteps > before
+                ok || (status = :failed)
+                run.in_step = 0
+                ad.stabilize === :none && ok && !finished(st, s) && (change[] = _ask(a, m, st.τ, ad, run))
+            elseif change[] === nothing
+                warm && continue                                 # failed warm start: the same increment, cold
+                st.nbisect > s.maxbisec && return :maxbisec
+            end
+        end
+        if change[] !== nothing
+            _change_mesh!(a, m, change[], guess[], st, ad, run; load=evolτ, post, verbose)
+            return status === :failed ? :failed : :changed
+        end
+    end
+    return status
+end
+
+# The last accepted step of every field (`xₙ`; the old trial spaces hold the Dirichlet values of its load): the free
+# values of every field first, then the Dirichlet values (a `Coupling` reads the other fields), then the slaves
+function _transfer_state!(new::StaggeredModel, old::StaggeredModel, change, st::StaggeredStep, evolτ)
+    cn, co = new.caches, old.caches
+    Ts = map(new.compmodels, old.compmodels, cn.xₙ, co.xₙ) do mn, mo, xn, xo
+        Un, Uo = get_trial_space(mn), get_trial_space(mo)
+        T = Transfer(Uo, Un, change)
+        transfer!(xn, T, xo, Uo)
+        T
+    end
+    for _ in 1:2                 # twice: a `Coupling` reads the slaves of the other fields, filled in the first round
+        foreach(copyto!, cn.x⁺, cn.xₙ)
+        foreach(copyto!, cn.x⁻, cn.xₙ)
+        set_dirichlet!(new, evolτ(st.τ))
+        foreach((mn, xn) -> fill_slaves!(xn, mn.caches.backend, get_trial_space(mn)), new.compmodels, cn.xₙ)
+    end
+    foreach(copyto!, cn.x⁺, cn.xₙ)
+    foreach(copyto!, cn.x⁻, cn.xₙ)
+    _keep_lagged_dirichlet!(cn.dₙ, new)
+    return Ts
+end
+
+# The discarded converged state of every field, carried over, is the state and the lagged state of the repeated
+# attempt (which then runs as a later pass of the step), if no model with an injectivity bound loses it on the path
+# from the last accepted state. Otherwise the model stays at the last accepted step.
+function _warm_start!(m::StaggeredModel, Ts, guess, st::StaggeredStep, evolτ)
+    xg, dg, _, τt = guess
+    xg === nothing && return false                          # cold: from the last accepted step
+    c = m.caches
+    xw = map((T, x, d, xn) -> (y = similar(xn); transfer!(y, T, x, d); y), Ts, xg, dg, c.xₙ)
+    for _ in 1:2                 # a `Coupling` reads the other fields (and their slaves, filled in the first round)
+        foreach(copyto!, c.x⁺, xw)
+        foreach(copyto!, c.x⁻, xw)
+        set_dirichlet!(m, τt)
+        foreach((mi, x) -> fill_slaves!(x, mi.caches.backend, get_trial_space(mi)), m.compmodels, xw)
+    end
+    τa = evolτ(st.τ)
+    ok = all(map(m.compmodels, c.xₙ, xw) do mi, xa, x
+        set!(τ) = TrialFESpace!(get_trial_space(mi), _applicator(mi), τ; stage=1.0)
+        set!(τa)
+        r = _admissible_start(_nls(mi), mi, xa, x, set!, τa, τt)
+        set!(τt)
+        r
+    end)
+    if !ok
+        foreach(copyto!, c.x⁺, c.xₙ)
+        foreach(copyto!, c.x⁻, c.xₙ)
+        set_dirichlet!(m, τa)
+        return false
+    end
+    foreach(copyto!, c.x⁺, xw)
+    foreach(copyto!, c.x⁻, xw)
+    return true
+end
+
+_nls(m::StaticNonlinearModel) = m.caches.nls
+_nls(m) = nothing
