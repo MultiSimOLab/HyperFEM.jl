@@ -199,7 +199,7 @@ struct _CellBuckets{D}
   centre::Vector{VectorValue{D,Float64}}
   radius::Vector{Float64}
   s::Float64
-  simplex::Vector{Bool}
+  shape::Vector{Int8}        # 1 simplex, 2 n-cube, 0 another polytope (not searched here)
 end
 
 function _CellBuckets(trian)
@@ -218,12 +218,15 @@ function _CellBuckets(trian)
   for cell in eachindex(centre)
     push!(get!(cells, _bucket(centre[cell], s), Int32[]), cell)
   end
-  simplex = map(Gridap.ReferenceFEs.is_simplex ∘ Gridap.ReferenceFEs.get_polytope, Gridap.Geometry.get_reffes(trian))
-  _CellBuckets(cells, centre, radius, s, simplex[Gridap.Geometry.get_cell_type(trian)])
+  shapes = map(Gridap.Geometry.get_reffes(trian)) do reffe
+    p = Gridap.ReferenceFEs.get_polytope(reffe)
+    Int8(Gridap.ReferenceFEs.is_simplex(p) ? 1 : Gridap.ReferenceFEs.is_n_cube(p) ? 2 : 0)
+  end
+  _CellBuckets(cells, centre, radius, s, shapes[Gridap.Geometry.get_cell_type(trian)])
 end
 
-_inside(ξ, simplex::Bool, tol) = simplex ? all(≥(-tol), Tuple(ξ)) && sum(Tuple(ξ)) ≤ 1 + tol :
-                                           all(v -> -tol ≤ v ≤ 1 + tol, Tuple(ξ))
+_inside(ξ, shape::Int8, tol) = shape == 1 ? all(≥(-tol), Tuple(ξ)) && sum(Tuple(ξ)) ≤ 1 + tol :
+                               shape == 2 && all(v -> -tol ≤ v ≤ 1 + tol, Tuple(ξ))
 
 # the cell (the lowest number) that contains x and its reference coordinates; (0, nothing) when none does
 function _search_cells(B::_CellBuckets{D}, cmap, cmap_cache, x, scale) where {D}
@@ -239,7 +242,7 @@ function _search_cells(B::_CellBuckets{D}, cmap, cmap_cache, x, scale) where {D}
     catch
       continue
     end
-    norm(evaluate(φ, ξ) - x) ≤ 1e-8 * scale && _inside(ξ, B.simplex[cell], 1e-8) && return Int(cell), ξ
+    norm(evaluate(φ, ξ) - x) ≤ 1e-8 * scale && _inside(ξ, B.shape[cell], 1e-10) && return Int(cell), ξ
   end
   0, nothing
 end
@@ -252,6 +255,16 @@ nothing of it is kept), its inverse map, Newton iterations on top and the check 
 point (a point off the mesh is an error, it is never projected or extrapolated). A point that the KD-tree search
 misses (next to a hanging node, in a stretched mesh) is searched in the cells around it (`_CellBuckets`).
 """
+# Gridap's search: 0 when it misses (an error, or `nothing` in Gridap's performance mode); the `try` out of the loop
+@noinline function _gridap_cell(search, x)
+  cell = try
+    Gridap.CellData._point_to_cell!(search, x)
+  catch
+    nothing
+  end
+  cell === nothing ? 0 : Int(cell)
+end
+
 function _locate_in_cells(trian, points, todo, scale)
   cmap = get_cell_map(trian)
   cmap_cache = array_cache(cmap)
@@ -261,12 +274,8 @@ function _locate_in_cells(trian, points, todo, scale)
   buckets = nothing
   for (k, p) in enumerate(todo)
     x = points[p]
-    cell = try
-      Gridap.CellData._point_to_cell!(search, x)       # `nothing` instead of an error in Gridap's performance mode
-    catch
-      nothing
-    end
-    if cell === nothing
+    cell = _gridap_cell(search, x)
+    if cell == 0
       buckets === nothing && (buckets = _CellBuckets(trian))
       cell, ξ = _search_cells(buckets, cmap, cmap_cache, x, scale)
       cell == 0 && error("HyperFEM: transfer: the destination node $x is not in any cell of the source mesh")
@@ -388,7 +397,7 @@ function _coincident_pairs(c)
   pairs = Dict{Int,Int}()
   for (k, s) in enumerate(c.slaves)
     ms, ws = c.masters[k], c.weights[k]
-    length(ms) == 1 && ws[1] == 1 && (pairs[Int(s)] = Int(ms[1]))
+    length(ms) == 1 && abs(ws[1] - 1) ≤ 1e-10 && (pairs[Int(s)] = Int(ms[1]))   # round-off of order ≥ 3
   end
   pairs
 end

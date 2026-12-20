@@ -212,6 +212,8 @@ end
     @test norm(apply(Transfer(V1, V2), interpolate(lin, V1)) - get_free_dof_values(interpolate(lin, V2)), Inf) < 1e-12
     # order 2 on the same mesh: without the constraints the hanging vertices are ambiguous; with them, a gather
     @test_throws ErrorException Transfer(V2, V2)
+    V3 = fes(model, Float64, 3)
+    @test is_gather(Transfer(V3, V3; constraints=hanging_constraints(forest)))   # weights 1 up to round-off
     for c in (hanging_constraints(forest, V2), hanging_constraints(forest))
       T = Transfer(V2, V2; constraints=c)
       @test is_gather(T)
@@ -219,5 +221,13 @@ end
     end
     @test norm(apply(Transfer(V2, Vd; constraints=hanging_constraints(forest)), interpolate(quad, V2)) -
                get_free_dof_values(interpolate(quad, Vd)), Inf) < 1e-12
+    # a Coupling on the interior nodes, which include the hanging ones: the constraints of the source, in a Coupling
+    uh2 = interpolate(quad, V2)
+    coupled(c) = BoundaryConditions(BoundaryCondition("interior", c))
+    Vi = TestFESpace(model, ReferenceFE(lagrangian, Float64, 2), coupled(Coupling(τ -> uh2)); conformity=:H1)
+    exact = get_dirichlet_dof_values(TrialFESpace(Vi, quad))
+    bc = coupled(Coupling(τ -> uh2; constraints=hanging_constraints(forest)))
+    @test norm(get_dirichlet_dof_values(TrialFESpace(Vi, bc, 1.0)) - exact, Inf) < 1e-12
+    @test_throws ErrorException TrialFESpace(Vi, coupled(Coupling(τ -> uh2)), 1.0)
   end
 end

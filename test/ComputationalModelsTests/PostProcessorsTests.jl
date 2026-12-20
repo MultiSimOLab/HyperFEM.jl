@@ -143,7 +143,7 @@ end
     P = L2Projector(dΩ; mass, constraints=hanging_constraints(forest))
     for f in (x -> sin(5x[1]) * x[2], wave)
       ph = L2_projection(f, P)
-      @test violation(ph, hanging_constraints(forest, get_fe_space(ph))) < 1e-13
+      @test violation(ph, hanging_constraints(forest, Gridap.FESpaces.get_fe_space(ph))) < 1e-13
     end
     # the consistent projection is exact for a field of the conforming space
     mass === :consistent && @test maximum(abs, get_free_dof_values(L2_projection(lin, P)) -

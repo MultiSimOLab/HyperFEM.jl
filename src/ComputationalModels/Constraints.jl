@@ -48,7 +48,12 @@ _constraint_list(c) = (c,)
 # The constraints of the space V: given (an object with `slaves`), or a function of the space, as
 # `hanging_constraints(forest)` (for a space built inside, such as the one of an L2Projector)
 constraints_on(::Nothing, V) = nothing
-constraints_on(c, V) = hasproperty(c, :slaves) ? c : c(V)
+function constraints_on(c, V)
+  hasproperty(c, :slaves) && return c
+  applicable(c, V) || throw(ArgumentError("HyperFEM: `constraints` takes the constraints of one single-field space " *
+    "(`hanging_constraints(forest, V)`) or `hanging_constraints(forest)`; got $(typeof(c))"))
+  c(V)
+end
 
 _is_empty_constraint(::Nothing) = true
 _is_empty_constraint(c) = isempty(c.slaves)
