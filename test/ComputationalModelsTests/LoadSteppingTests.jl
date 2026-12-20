@@ -208,3 +208,20 @@ end
   @test length(pvd_times(joinpath(dir, "f.pvd"))) == 3 &&
         all(k -> endswith(rstrip(read(joinpath(dir, "f_000$k.vtu"), String)), "</VTKFile>"), 1:3)
 end
+
+@testset "write_step: a triangulation built again at every step, the same cells" begin
+  nls = NewtonRaphson(LUSolver(); maxiter=20, atol=1e-12, rtol=1e-12, verbose=0)
+  p = drivers_test_problem()
+  m = StaticNonlinearModel(p.res, p.jac, p.U, p.V, p.bc; nls)
+  model = get_background_model(get_triangulation(p.U))
+  half(k) = Triangulation(model, collect(k:2:num_cells(model)))      # a new cell list at every call
+  dir = mktempdir()
+  post = PostProcessor(post -> write_step(post, half(1), "u" => get_state(post)), m; filepath=dir, name="r")
+  @test last(solve!(m; stepping=(nsteps=2, maxbisec=0), post)) == 1
+  @test count(endswith(".vtu"), readdir(dir)) == 2
+  # other cells under the same name: an error
+  post = PostProcessor(m; filepath=mktempdir(), name="r") do post
+    write_step(post, half(get_step(post)), "u" => get_state(post))
+  end
+  @test_throws ArgumentError solve!(m; stepping=(nsteps=2, maxbisec=0), post)
+end

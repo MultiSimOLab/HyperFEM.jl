@@ -287,8 +287,18 @@ function write_step(p::PostProcessor, Ω::Triangulation, fields::Pair...; name::
     collection = _collection(Val(get(opts, :format, :vtu)), p)
     FieldWriter(Ω, joinpath(p.filepath, name); opts..., collection)
   end
-  w.Ω === Ω || throw(ArgumentError("HyperFEM: \"$name\" is written on another triangulation: give it its own `name`"))
+  _same_cells(w.Ω, Ω) || throw(ArgumentError("HyperFEM: \"$name\" is written on another triangulation: give it its own `name`"))
   write_fields(w, get_time(p), fields...; index=get_step(p))
+end
+
+# the same cells of the same background model: a triangulation built again at every step (`tags=…`) is accepted
+function _same_cells(a::Triangulation, b::Triangulation)
+  a === b && return true
+  D = num_cell_dims(a)
+  (num_cell_dims(b) == D && num_cells(a) == num_cells(b) && get_background_model(a) === get_background_model(b)) ||
+    return false
+  ga, gb = get_glue(a, Val(D)), get_glue(b, Val(D))
+  ga !== nothing && gb !== nothing && ga.tface_to_mface == gb.tface_to_mface
 end
 
 function write_step(p::PostProcessor, w::FieldWriter, fields::Pair...)
