@@ -35,7 +35,7 @@ function HyperFEM.ComputationalModels.build_operator(b::Compiled, res, jac, U, V
         KernelOperator(res, jac, U, V; jacobian=_jacobian(b), _options(b)...)
 end
 
-function HyperFEM.ComputationalModels.build_residual_operator(b::CompiledBackend, res, jac, U, V, assem, previous)
+function HyperFEM.ComputationalModels.build_residual_operator(b::Compiled, res, jac, U, V, assem, previous)
     previous isa KernelOperator ? HyperFEMKernels.update_residual(previous, res) :
         HyperFEM.ComputationalModels.build_operator(b, res, jac, U, V, assem, previous)
 end

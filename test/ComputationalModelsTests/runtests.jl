@@ -81,6 +81,10 @@ using Test
   end
 
   @time begin
+    include("TransientConstraintsTests.jl")
+  end
+
+  @time begin
     include("LinearModelTests.jl")
   end
 
