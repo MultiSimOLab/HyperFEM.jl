@@ -14,7 +14,8 @@ the current mesh (a `MeshForest`) and returns its [`StaticNonlinearModel`](@ref)
 [`TransientModel`](@ref). [`solve!`](@ref)`(am; adaptivity)` runs the loop of the model with mesh changes: at each one
 it calls `amr_setup` again and carries over the last accepted state (the whole history of a transient model), the
 stage and the [`get_cell_states`](@ref); without `adaptivity` it is `solve!` of the current model. `get_state`,
-`get_spaces`, `get_cell_states`, `get_log`, `get_velocity`, … give those of the current model. The adaptive model owns
+`get_spaces`, `get_cell_states` (and `get_log` of a staggered model; `get_velocity`, `get_acceleration`,
+`get_previous_state`, `get_energies` of a transient one) give those of the current model. The adaptive model owns
 the mesh: change it only through `solve!`. Build the post-processor on it. See [Adaptive runs](@ref).
 """
 mutable struct AdaptiveModel{S,M} <: ComputationalModel
@@ -245,17 +246,19 @@ function _change_mesh!(a::AdaptiveModel, old::ComputationalModel, change, guess,
 end
 
 _kind(m::StaggeredModel) = "StaggeredModel of $(length(m.compmodels)) models"
+_kind(m::TransientModel) = "TransientModel with the scheme $(m.scheme)"
 _kind(m) = string(nameof(typeof(m)))
 _same_kind(new::StaticNonlinearModel, old::StaticNonlinearModel) = true
 _same_kind(new::StaggeredModel, old::StaggeredModel) = length(new.compmodels) == length(old.compmodels)
-_same_kind(new::TransientModel, old::TransientModel) = typeof(new.scheme) == typeof(old.scheme)
+_same_kind(new::TransientModel, old::TransientModel) = _same_scheme(new.scheme, old.scheme)
+_same_scheme(a, b) = typeof(a) == typeof(b) && all(f -> isequal(getfield(a, f), getfield(b, f)), fieldnames(typeof(a)))
 _same_kind(new, old) = false
 _stage_name(::LoadStep) = "Λ"
 _stage_name(::StaggeredStep) = "τ"
 _stage_name(::TimeStep) = "t"
 _change_stage(st::LoadStep, guess) = guess === nothing ? st.Λ : guess[3]
 _change_stage(st::StaggeredStep, guess) = guess === nothing ? st.τ : guess[3]
-_change_stage(st::TimeStep, guess) = st.t
+_change_stage(st::TimeStep, guess) = guess === nothing ? st.t : guess[3]
 
 _transfer_all_cell_states!(new, old, change) =
     _transfer_cell_states!(get_cell_states(new), get_cell_states(old), change)
@@ -535,7 +538,13 @@ function _advance!(a::AdaptiveModel, m::TransientModel, st::TimeStep, stepping, 
     run::_AdaptiveRun, Δtrange; load, post, kwargs...)
 
     change = Ref{Any}(nothing)
-    accept = ad.stabilize === :step ? (t -> (change[] = _ask(a, m, t, ad, run)) === nothing) : nothing
+    guess = Ref{Any}(nothing)     # (nothing, nothing, t) of the discarded attempt: only its time, for the message
+    accept = ad.stabilize === :step ? function (t)
+        change[] = _ask(a, m, t, ad, run)
+        change[] === nothing && return true
+        guess[] = (nothing, nothing, t)
+        return false
+    end : nothing
     while !finished(st, stepping)
         if run.recheck
             run.recheck = false
@@ -549,7 +558,7 @@ function _advance!(a::AdaptiveModel, m::TransientModel, st::TimeStep, stepping, 
             change[] === nothing && exhausted(st, stepping) && return :exhausted
         end
         if change[] !== nothing
-            _change_mesh!(a, m, change[], nothing, st, ad, run; load, post, verbose=nls_verbosity(m.caches.nls))
+            _change_mesh!(a, m, change[], guess[], st, ad, run; load, post, verbose=nls_verbosity(m.caches.nls))
             return :changed
         end
     end
@@ -580,6 +589,11 @@ function _transfer_state!(new::TransientModel, old::TransientModel, change, st::
         fill_slaves!(h.xnm2, c.backend, _dirichlet_values(U))
     end
     if ho.nstored >= 1
+        # On a new Dirichlet dof g is exact and its transfer is not: vₙ (transferred) gets the time derivative of that
+        # interpolation defect, so that it is consistent with gₙ and gₙ₋₁ (Newmark without dissipation would keep the
+        # mismatch, an acceleration that grows step after step)
+        ε, ε1 = _dirichlet_defect(new, old, D, ranges, load, t), _dirichlet_defect(new, old, D, ranges, load, t1)
+        foreach(i -> h.vdn[i] .+= (ε[i] .- ε1[i]) ./ st.Δt_prev, eachindex(D))
         TrialFESpace!(U, new.applicators[1], load(t1); stage=t1)
         _dcopy!(h.gdnm1, _dirichlet_values(U))
     end
@@ -590,6 +604,22 @@ function _transfer_state!(new::TransientModel, old::TransientModel, change, st::
     e, eo = c.energies, old.caches.energies
     e.K, e.Π, e.W, e.K0, e.Π0, e.tracked = eo.K, eo.Π, eo.W, eo.K0, eo.Π0, eo.tracked
     return T
+end
+
+# the repeated step starts from tₙ (the predictor of the scheme), never from the discarded attempt
+_warm_start!(m::TransientModel, T, guess, st::TimeStep, load) = false
+
+# g − (transfer of g) on the Dirichlet dofs of the new space, field by field, with the values of g at τ
+function _dirichlet_defect(new::TransientModel, old::TransientModel, D, ranges, load, τ)
+    U, Uo = new.spaces[1], old.spaces[1]
+    TrialFESpace!(Uo, old.applicators[1], load(τ); stage=τ)
+    TrialFESpace!(U, new.applicators[1], load(τ); stage=τ)
+    go, g, xf = _dirichlet_values(Uo), _dirichlet_values(U), old.hist.xn
+    map(eachindex(D)) do i
+        y = zero(g[i])
+        _checked_transfer!(y, D[i], view(xf, ranges[i]), go[i])
+        g[i] .- y
+    end
 end
 
 _transfer_history!(x, T::Transfer, xo, g) = _checked_transfer!(x, T, xo, g[1])

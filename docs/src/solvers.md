@@ -272,10 +272,11 @@ Dirichlet values. The prescribed values are evaluated again at their times on th
 of the position and the time); those of the velocity and the acceleration are carried. The model is not initialised
 again: no new initial acceleration, and the energies of `track_energies` go on (a mesh change adds a small jump to
 the balance). The time control goes on as well: the next increment of `AdaptiveStepping` is the one it proposed on the
-old mesh.
+old mesh. The function is called again at every mesh change: an initial state that is expensive to build (an initial
+acceleration solved, a field read from a file) is built once, outside it, and carried, not built again.
 
 ```julia
-m = AdaptiveModel(forest) do forest
+m = AdaptiveModel(forest) do forest                     # here the boundary values do not depend on time
   model = discrete_model(forest)
   dΩ = Measure(Triangulation(model), 2)
   V = TestFESpace(model, ReferenceFE(lagrangian, Float64, 1), bc, conformity = :H1)
@@ -294,8 +295,11 @@ x, flag = solve!(m; stepping = TimeStepping(Δt = Δt, t_end = 10.0),
 
 With `stabilize = :step` a step that changes the mesh is solved again from tₙ with the same increment, starting from
 the predictor of the scheme on the carried history; the discarded attempt is neither a bisection nor a rejection of
-`AdaptiveStepping`. With `stabilize = :none` (the usual choice for waves) the step is kept and the next one starts on
-the new mesh. Some remarks:
+`AdaptiveStepping`. `mark_cells` is asked at tₙ₊₁ with the converged state of the attempt, and the velocity and the
+acceleration of the model are still those of tₙ. With `stabilize = :none` (the usual choice for waves, half the cost)
+the step is kept and the next one starts on the new mesh; `mark_cells` sees the state, velocity and acceleration of
+tₙ₊₁, and after a change it is asked again at the same time on the new mesh (a marking that counts its calls counts
+these too; one that decides by `t`, as above, does not). Some remarks:
 
 - The vectors of the history are carried as fields (exact after refinement, nodal interpolation after coarsening):
   coarsening behind a wave removes what the coarse mesh cannot hold, so the marking should leave a margin around the
@@ -304,6 +308,8 @@ the new mesh. Some remarks:
 - An explicit scheme (`CentralDifference`) on a refined mesh is limited by the critical increment of its smallest
   cells (the CFL condition, h/c for the wave equation): choose Δt for the finest level that the marking allows. The
   driver does not check it, and a too large increment makes the solution grow without bound.
+- `vh` gives the initial velocity on the boundary too: with prescribed values that move, its Dirichlet values must be
+  the time derivative of those values at t = 0, not the values themselves.
 - `get_velocity`, `get_acceleration`, `get_previous_state` and `get_energies` of the adaptive model give those of
   the current model. A user `history` object of the model starts again at every mesh change (a warning says so).
 

@@ -205,7 +205,8 @@ end
                    mass_lumping=false, tangent_update=:iteration, physics=nothing, state_updater=nothing,
                    history=nothing, xh, vh=nothing, initial_acceleration=:zero, nls, backend=:lazy,
                    neumann=nothing, injectivity=nothing, energy=nothing, tangent_switch=nothing,
-                   kinetic=nothing, stage_energy=nothing, track_energies=false, constraints=nothing)
+                   kinetic=nothing, stage_energy=nothing, track_energies=false, constraints=nothing,
+                   cell_states=nothing)
 
 Transient driver on the loop of [`step!`](@ref) with the time `scheme` (`QuasiStatic`, `BDF`, `Theta`,
 `GeneralizedAlpha` and its members, `CentralDifference`, `SDIRK`), solved with `TimeStepping` or

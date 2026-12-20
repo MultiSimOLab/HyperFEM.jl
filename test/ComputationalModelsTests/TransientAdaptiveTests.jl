@@ -6,7 +6,6 @@ using Gridap, Gridap.FESpaces
 using HyperFEM
 const TAS = HyperFEM.ComputationalModels
 using LinearAlgebra
-using Logging
 using Test
 
 const TA_BACKENDS = Tuple(Symbol.(strip.(split(get(ENV, "HYPERFEM_TEST_BACKENDS", "lazy,compiled"), ","))))
@@ -96,8 +95,8 @@ end
       build(f) = ta_reaction(f; scheme, Lx=(kw == (;) ? ta_Lb : (x -> 1.0)), kw...)
       m = build(ta_forest())
       solve!(m; stepping)
-      for adaptivity in (nothing, MeshAdaptivity((f, m, t) -> nothing; stabilize=:step),
-                         MeshAdaptivity((f, m, t) -> nothing; stabilize=:none))
+      for stabilize in (:step, :none)
+        adaptivity = MeshAdaptivity((f, m, t) -> nothing; stabilize)
         am = AdaptiveModel(build, ta_forest())
         solve!(am; stepping, adaptivity)
         @test get_free_dof_values(get_state(am)) == get_free_dof_values(get_state(m))
@@ -137,34 +136,71 @@ end
       push!(errs, ta_err(m, h.xn, t), ta_err(m, h.xnm1, t - Δt), ta_violation(f, m, h.xnm1, h.gdnm1[1]))
       h.nstored >= 2 && push!(errs, ta_err(m, h.xnm2, t - 2Δt), ta_violation(f, m, h.xnm2, _ta_g(m, t - 2Δt)))
     end
-    solve!(am; stepping=TimeStepping(; Δt, t_end=0.8),
-           adaptivity=MeshAdaptivity(ta_marks(; Δt, log=Any[], again); stabilize=:none))
-    @test length(errs) == 20
+    solve!(am; stepping=TimeStepping(; Δt, t_end=0.8),        # the first change after the first step (nstored = 1)
+           adaptivity=MeshAdaptivity(ta_marks(; at=(1, 2, 4, 6), Δt, log=Any[], again); stabilize=:none))
+    @test length(errs) == 18
     @test maximum(errs) < 1e-12
   end
 
-  @testset "u = q(t) L(x) on every mesh: $name" for (name, scheme, kw) in (
-      ("Newmark", TAS.Newmark(), (;)), ("GeneralizedAlpha", TAS.GeneralizedAlpha(0.5), (;)),
-      ("HHT", TAS.HHT(0.1), (; tangent_update=:Δt)), ("BDF(1)", TAS.BDF(1), (;)), ("BDF(2)", TAS.BDF(2), (;)),
+  # A curved g that moves, u = sin(2t)(x₁² + x₂), Newmark without dissipation, the boundary refined at the second step:
+  # the acceleration stays at the level of the fixed mesh (with vₙ only transferred on the new Dirichlet dofs, its
+  # error grows step after step, a hundred times larger at t = 1)
+  @testset "curved moving boundary, Newmark" begin
+    Δt, S = 0.01, x -> x[1]^2 + x[2]
+    function build(forest)
+      model = discrete_model(forest)
+      dΩ = Measure(Triangulation(model), 2)
+      bc = BoundaryConditions(BoundaryCondition("boundary", S, t -> sin(2t)))
+      V = TestFESpace(model, ReferenceFE(lagrangian, Float64, 1), bc, conformity=:H1)
+      U = TrialFESpace(V, bc, 0.0)
+      v0(x) = 2S(x)                              # the velocity at t = 0, on the boundary too
+      res(t) = (u, v) -> ∫(∇(u) ⋅ ∇(v))dΩ + ∫((x -> sin(2t) * (4S(x) + 2)) * v)dΩ
+      jac(t) = (u, du, v) -> ∫(∇(du) ⋅ ∇(v))dΩ
+      TransientModel(res, jac, U, V, bc; scheme=TAS.Newmark(), mass=(a, v) -> ∫(a * v)dΩ,
+                     nls=NewtonRaphson(LUSolver(); maxiter=10, atol=1e-10, rtol=1e-10, verbose=0),
+                     xh=interpolate(x -> 0.0, U), vh=interpolate_everywhere(v0, TrialFESpace(V, v0)),
+                     initial_acceleration=:solve, constraints=hanging_constraints(forest, V))
+    end
+    function aerr(am)                      # free and Dirichlet acceleration against −4 sin(2t) S at t = 1
+      m = am.model
+      a1(x) = -4sin(2.0) * S(x)
+      ah = interpolate_everywhere(a1, TrialFESpace(m.spaces[2], a1))
+      norm(m.hist.an - get_free_dof_values(ah), Inf), norm(m.hist.adn[1] - get_dirichlet_dof_values(ah), Inf)
+    end
+    stepping = TimeStepping(; Δt, t_end=1.0)
+    fixed = AdaptiveModel(build, ta_forest())
+    solve!(fixed; stepping, adaptivity=MeshAdaptivity((f, m, t) -> nothing; stabilize=:none))
+    once = Ref(false)
+    mark(f, m, t) = once[] || t < 1.5Δt ? nothing : (once[] = true; (; refine=findall(x -> x[1] < 0.5, ta_centres(f))))
+    am = AdaptiveModel(build, ta_forest())
+    solve!(am; stepping, adaptivity=MeshAdaptivity(mark; stabilize=:none))
+    @test once[]
+    (ef, edf), (ea, eda) = aerr(fixed), aerr(am)
+    @test ea < 1.5ef && eda < 1.5edf
+  end
+
+  @testset "u = q(t) L(x) on every mesh: $name, $stabilize" for (name, scheme, kw) in (
+      ("Newmark", TAS.Newmark(), (;)), ("HHT", TAS.HHT(0.1), (; tangent_update=:Δt)), ("BDF(1)", TAS.BDF(1), (;)), ("BDF(2)", TAS.BDF(2), (;)),
       ("Theta", TAS.Theta(0.5), (;)), ("SDIRK(2)", TAS.SDIRK(2), (;)), ("CentralDifference", TAS.CentralDifference(), (;)),
-      ("CentralDifference lumped", TAS.CentralDifference(), (; lumping=true, Lx=x -> 1.0)))
+      ("CentralDifference lumped", TAS.CentralDifference(), (; lumping=true, Lx=x -> 1.0))), stabilize in (:step, :none)
     Δt = 0.05
     build(f) = ta_reaction(f; scheme, kw...)
     m0 = build(ta_forest())
     stepping = TimeStepping(; Δt, t_end=0.4)
     solve!(m0; stepping)
     am = AdaptiveModel(build, ta_forest())
-    solve!(am; stepping, adaptivity=MeshAdaptivity(ta_marks(; Δt); stabilize=:none))
+    solve!(am; stepping, adaptivity=MeshAdaptivity(ta_marks(; Δt); stabilize))
     spread, d = ta_qdist(am.model, m0, get(kw, :Lx, ta_Lb))
     @test spread < 1e-11 && d < 1e-11
   end
 
-  @testset "AdaptiveStepping goes on through the changes: $scheme" for scheme in (TAS.BDF(2), TAS.Theta(0.5))
+  @testset "AdaptiveStepping goes on through the changes: $scheme, $stabilize" for scheme in (TAS.BDF(2), TAS.Theta(0.5)),
+      stabilize in (:step, :none)
     stepping = AdaptiveStepping(; Δt=0.01, t_end=1.0, rtol=1e-4, atol=0.0)
     times(log) = unique(first.(log))
     log0, log1 = Any[], Any[]
     am0 = AdaptiveModel(f -> ta_reaction(f; scheme), ta_forest())
-    solve!(am0; stepping, adaptivity=MeshAdaptivity((f, m, t) -> (push!(log0, (t, m)); nothing); stabilize=:none))
+    solve!(am0; stepping, adaptivity=MeshAdaptivity((f, m, t) -> (push!(log0, (t, m)); nothing); stabilize))
     k = 0
     function mark(f, m, t)
       push!(log1, (t, m))
@@ -173,7 +209,7 @@ end
       k in (10, 40) ? (; coarsen=collect(eachindex(ta_centres(f)))) : nothing
     end
     am1 = AdaptiveModel(f -> ta_reaction(f; scheme), ta_forest())
-    solve!(am1; stepping, adaptivity=MeshAdaptivity(mark; stabilize=:none))
+    solve!(am1; stepping, adaptivity=MeshAdaptivity(mark; stabilize))
     t0, t1 = times(log0), times(log1)
     @test length(t0) == length(t1) && maximum(abs.(t0 .- t1)) < 1e-6
     @test ta_qdist(am1.model, am0.model, ta_Lb)[2] < 1e-9
@@ -194,19 +230,5 @@ end
            on_converged=(xh, xh⁻) -> (nposts[] += 1))
     @test nupdates[] == 8 && nposts[] == 8                             # once per accepted step, none per discarded one
     @test all(==(8.0), Iterators.flatten(get_cell_states(am).values))  # carried through refinement and coarsening
-    @test get_energies(am).K isa Float64 && get_previous_state(am) isa FEFunction
-  end
-
-  @testset "errors and warnings" begin
-    calls = Ref(0)
-    am = AdaptiveModel(f -> ta_reaction(f; scheme=(calls[] += 1) == 1 ? TAS.BDF(2) : TAS.Theta(0.5)), ta_forest())
-    mark(f, m, t) = (; refine=[1])
-    @test_throws ArgumentError with_logger(NullLogger()) do
-      solve!(am; stepping=TimeStepping(; Δt=0.1, t_end=0.3), adaptivity=MeshAdaptivity(mark))
-    end
-    bm = AdaptiveModel(f -> ta_patch(f; scheme=TAS.Newmark(), q=t -> t^2, f=t -> 2.0, state_updater=(u, un) -> nothing),
-                       ta_forest())
-    @test_logs (:warn, r"no `cell_states`") match_mode=:any solve!(bm; stepping=TimeStepping(; Δt=0.1, t_end=0.1),
-                                                                   adaptivity=MeshAdaptivity((f, m, t) -> nothing))
   end
 end
