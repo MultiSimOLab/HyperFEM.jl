@@ -291,7 +291,7 @@ function write_step(p::PostProcessor, Ω::Triangulation, fields::Pair...; name::
   write_fields(w, get_time(p), fields...; index=get_step(p))
 end
 
-# the same cells of the same background model: a triangulation built again at every step (`tags=…`) is accepted
+# the same cells of the background model, in the same order: a triangulation built again at every step (`tags=…`)
 function _same_cells(a::Triangulation, b::Triangulation)
   a === b && return true
   D = num_cell_dims(a)

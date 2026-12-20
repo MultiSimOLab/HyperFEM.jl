@@ -114,8 +114,8 @@ Max (Julia 1.13, 4 threads), three fields (P0, projected P1, P1 vector):
 
 ## Several meshes, own writers and own files
 
-Each `name` is written on one triangulation; fields on another one take another name, and both are parts of the
-same time in the `.pvd`:
+Each `name` is written on one triangulation (built again at every step on the same cells is fine); fields on another
+one take another name, and both are parts of the same time in the `.pvd`:
 
 ```julia
 write_step(post, Ωs, "u" => uh; name="solid")
