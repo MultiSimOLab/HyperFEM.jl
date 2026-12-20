@@ -427,9 +427,10 @@ the free values of the states (`caches.x⁺`, `caches.x⁻`), a copy of the last
 (`caches.xₙ`, for the rejection of a step), the work vectors of the relaxation and the
 [`StaggeredLog`](@ref) of the last solve (`get_log`).
 
-`state_updater(xh, xh⁻)` updates internal variables once per accepted step, after `post`: `xh` and `xh⁻` are the
-tuples of the states of the accepted step and of the previous accepted step (Dirichlet values included). A step
-rejected or solved again does not call it, so the forms read the internal variables of the last accepted step.
+`state_updater(xh, xh⁻)` updates internal variables once per accepted step with converged inner solves, after
+`post`: `xh` and `xh⁻` are the tuples of the states of the accepted step and of the previous accepted step (Dirichlet
+values included). A step rejected or solved again does not call it, so the forms read the internal variables of the
+last accepted step.
 `cell_states` (a state at quadrature points, or a tuple of them) declares those that an [`AdaptiveModel`](@ref)
 carries to a new mesh (see [`get_cell_states`](@ref)).
 """
@@ -518,11 +519,11 @@ Hooks, all optional (`nothing`: no call):
   step and the passes of the step.
 
 `post` (a [`PostProcessor`](@ref) of `m`) is called after every accepted step, at its stage τ, then the
-`state_updater` of `m`, then `on_step` (in the fixed loop also after a step whose inner solve failed, reported by
-`flagconv`). The post-processors and hooks of the inner models run inside every pass, also in the passes of a step
-that is rejected afterwards; output per accepted step belongs in `post`. The `state_updater` (and `on_converged`) of
-an inner model sees the state of the previous pass as `xh⁻`, so internal variables are updated per accepted step by
-the `state_updater` of the staggered model.
+`state_updater` of `m`, then `on_step` (in the fixed loop `post` and `on_step` also after a step whose inner solve
+failed, reported by `flagconv`, but not the `state_updater`). The post-processors and hooks of the inner models run
+inside every pass, also in the passes of a step that is rejected afterwards; output per accepted step belongs in
+`post`. The `state_updater` (and `on_converged`) of an inner model sees the state of the previous pass as `xh⁻`, so
+internal variables are updated per accepted step by the `state_updater` of the staggered model.
 """
 function solve!(m::StaggeredModel;
     stepping=(nsteps=20, nsubsteps=1, maxbisec=15),
@@ -674,7 +675,8 @@ function step!(m::StaggeredModel, st::StaggeredStep, s::StaggeredStepping, relax
         st.Δτ = Δτnext
         foreach(accept_step!, relax, states)
         post(st.τ)
-        _update_states!(m.hooks.state_updater, m)
+        # (not after a failed inner solve of the fixed loop: a history would keep an unconverged state)
+        ok ? _update_states!(m.hooks.state_updater, m) : _keep_lagged_dirichlet!(c.dₙ, m)
         foreach(copyto!, c.xₙ, c.x⁺)
         _call(on_step, st.τ, st.Δτ, nsub)
     elseif !_bisect

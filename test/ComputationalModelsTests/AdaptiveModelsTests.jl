@@ -354,6 +354,7 @@ struct AdaptiveStop <: Exception end
                        stepping=StaggeredStepping(nsteps=3, max_substeps=1), kargsolve=(STAG_INNER, STAG_INNER),
                        verbose=false)
       @test flag == 0 && asked[] == 0
+      @test all(iszero, Iterators.flatten(get_cell_states(am)[2].values))    # no update of the history either
     end
   end
 
