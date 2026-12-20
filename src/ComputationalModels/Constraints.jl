@@ -45,6 +45,11 @@ _constraint_entries(c, n) = n == 1 ? (c,) : throw(ArgumentError(
 _constraint_list(c::Union{Tuple,AbstractVector}) = c
 _constraint_list(c) = (c,)
 
+# The constraints of the space V: given (an object with `slaves`), or a function of the space, as
+# `hanging_constraints(forest)` (for a space built inside, such as the one of an L2Projector)
+constraints_on(::Nothing, V) = nothing
+constraints_on(c, V) = hasproperty(c, :slaves) ? c : c(V)
+
 _is_empty_constraint(::Nothing) = true
 _is_empty_constraint(c) = isempty(c.slaves)
 

@@ -184,3 +184,40 @@ apply(T, uh) = transfer!(zeros(size(T, 1)), T, uh)
   end
 
 end
+
+# A mesh with hanging nodes (a band refined twice): Gridap's search misses the points of the coarse cells next to
+# the hanging nodes; with a source of order 2 a hanging vertex sits on the mid node of the coarse edge
+function hanging_band(simplex)
+  base = CartesianDiscreteModel((0, 1, 0, 1), (4, 4))
+  forest = MeshForest(simplex ? simplexify(base) : base)
+  for _ in 1:2
+    cs = map(x -> sum(x) / length(x), get_cell_coordinates(discrete_model(forest)))
+    adapt_mesh!(forest; refine=findall(x -> 0.3 < x[1] < 0.6, cs))
+  end
+  forest
+end
+
+@testset "Transfer from a mesh with hanging nodes" begin
+  lin(x) = 2.0 + 3.0 * x[1] - 1.5 * x[2]
+  quad(x) = 1.0 + x[1] * x[2] - 2.0 * x[1]^2 + 0.5 * x[2]
+  for simplex in (false, true)
+    forest = hanging_band(simplex)
+    model = discrete_model(forest)
+    other = CartesianDiscreteModel((0, 1, 0, 1), (7, 5))
+    other = simplex ? simplexify(other) : other
+    V1, V2 = fes(model, Float64, 1), fes(model, Float64, 2)
+    Vd = fes(other, Float64, 2)
+    # order 1 to another mesh and to order 2 on the same mesh: every point is found, the linear field is exact
+    @test norm(apply(Transfer(V1, Vd), interpolate(lin, V1)) - get_free_dof_values(interpolate(lin, Vd)), Inf) < 1e-12
+    @test norm(apply(Transfer(V1, V2), interpolate(lin, V1)) - get_free_dof_values(interpolate(lin, V2)), Inf) < 1e-12
+    # order 2 on the same mesh: without the constraints the hanging vertices are ambiguous; with them, a gather
+    @test_throws ErrorException Transfer(V2, V2)
+    for c in (hanging_constraints(forest, V2), hanging_constraints(forest))
+      T = Transfer(V2, V2; constraints=c)
+      @test is_gather(T)
+      @test apply(T, interpolate(quad, V2)) == get_free_dof_values(interpolate(quad, V2))
+    end
+    @test norm(apply(Transfer(V2, Vd; constraints=hanging_constraints(forest)), interpolate(quad, V2)) -
+               get_free_dof_values(interpolate(quad, Vd)), Inf) < 1e-12
+  end
+end

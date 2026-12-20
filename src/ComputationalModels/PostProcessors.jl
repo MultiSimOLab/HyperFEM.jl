@@ -348,18 +348,18 @@ function _get_triangulation(dΩ::Measure)
 end
 
 """
-    interpolate_L2_field(x, dΩ, [Ω₂], [T]; [order=1], [mass], [backend=:lazy])
+    interpolate_L2_field(x, dΩ, [Ω₂], [T]; [order=1], [mass], [backend=:lazy], [constraints])
 
 Projects `x` onto the continuous space of order `order` over the triangulation of `dΩ` with an [`L2Projector`](@ref)
 (by default lumped mass for `order = 1`: the value at a node is the average of `x` weighted by its shape function;
-consistent mass for `order > 1`; `mass` and `backend` as in [`L2Projector`](@ref)), and interpolates the result into the continuous space of `Ω₂` if given; the type `T` is
+consistent mass for `order > 1`; `mass`, `backend` and `constraints` as in [`L2Projector`](@ref)), and interpolates the result into the continuous space of `Ω₂` if given; the type `T` is
 inferred from `x`. Each call builds the projector again: to project at every step, build an
 [`L2Projector`](@ref) once and call [`L2_projection`](@ref).
 """
 function interpolate_L2_field(x, dΩ::Measure, Ω₂::Triangulation=_get_triangulation(dΩ), T::Type=_get_cell_field_type(x, dΩ); order::Int=1,
-                              mass::Symbol=order == 1 ? :lumped : :consistent, backend=:lazy)
+                              mass::Symbol=order == 1 ? :lumped : :consistent, backend=:lazy, constraints=nothing)
   order ≥ 1 || throw(ArgumentError("The order must be greater or equal than 1. Got $order"))
-  P = L2Projector(dΩ; order, mass, backend)
+  P = L2Projector(dΩ; order, mass, backend, constraints)
   x = _as_cellfield(x, dΩ)
   xh = _project(P, x, isconcretetype(T) ? T : _get_cell_field_type(x, dΩ))
   Ω₂ === _get_triangulation(dΩ) && return xh
