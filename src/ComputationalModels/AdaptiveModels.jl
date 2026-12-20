@@ -431,13 +431,15 @@ function _transfer_state!(new::StaggeredModel, old::StaggeredModel, change, st::
         transfer!(xn, T, xo, Uo)
         T
     end
+    for _ in 1:2                 # twice: a `Coupling` reads the slaves of the other fields, filled in the first round
+        foreach(copyto!, cn.x⁺, cn.xₙ)
+        foreach(copyto!, cn.x⁻, cn.xₙ)
+        set_dirichlet!(new, evolτ(st.τ))
+        foreach((mn, xn) -> fill_slaves!(xn, mn.caches.backend, get_trial_space(mn)), new.compmodels, cn.xₙ)
+    end
     foreach(copyto!, cn.x⁺, cn.xₙ)
     foreach(copyto!, cn.x⁻, cn.xₙ)
-    set_dirichlet!(new, evolτ(st.τ))
     _keep_lagged_dirichlet!(cn.dₙ, new)
-    foreach((mn, xn) -> fill_slaves!(xn, mn.caches.backend, get_trial_space(mn)), new.compmodels, cn.xₙ)
-    foreach(copyto!, cn.x⁺, cn.xₙ)
-    foreach(copyto!, cn.x⁻, cn.xₙ)
     return Ts
 end
 
@@ -449,10 +451,12 @@ function _warm_start!(m::StaggeredModel, Ts, guess, st::StaggeredStep, evolτ)
     xg === nothing && return false                          # cold: from the last accepted step
     c = m.caches
     xw = map((T, x, d, xn) -> (y = similar(xn); transfer!(y, T, x, d); y), Ts, xg, dg, c.xₙ)
-    foreach(copyto!, c.x⁺, xw)                              # a `Coupling` reads the other fields at the start
-    foreach(copyto!, c.x⁻, xw)
-    set_dirichlet!(m, τt)
-    foreach((mi, x) -> fill_slaves!(x, mi.caches.backend, get_trial_space(mi)), m.compmodels, xw)
+    for _ in 1:2                 # a `Coupling` reads the other fields (and their slaves, filled in the first round)
+        foreach(copyto!, c.x⁺, xw)
+        foreach(copyto!, c.x⁻, xw)
+        set_dirichlet!(m, τt)
+        foreach((mi, x) -> fill_slaves!(x, mi.caches.backend, get_trial_space(mi)), m.compmodels, xw)
+    end
     τa = evolτ(st.τ)
     ok = all(map(m.compmodels, c.xₙ, xw) do mi, xa, x
         set!(τ) = TrialFESpace!(get_trial_space(mi), _applicator(mi), τ; stage=1.0)

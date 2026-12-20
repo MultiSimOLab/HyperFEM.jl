@@ -250,7 +250,8 @@ when the loop has a coupling tolerance and `norm = :increment` (the passes then 
 the models with an `injectivity` measure keep their bound on the path from the last accepted state; otherwise from
 the last accepted state. With a coupling tolerance the passes re-establish the coupling on the new mesh, so
 `max_substeps` must leave room for it: a carried state is not in equilibrium on the new mesh, and a smaller increment
-does not reduce that; the repeated step does not count for the growth of the increment. A refinement of one level per mesh change means several changes at the step where a crack
+does not reduce that; a step repeated from the carried converged state does not count for the growth of the
+increment. A refinement of one level per mesh change means several changes at the step where a crack
 runs; raise `maxchanges` with the maximum level. The fixed loop accepts its steps whatever the convergence; it does not
 ask `mark_cells` after a step whose inner solve failed. The relaxation history (`:aitken`, `IQNILS`) starts again on
 every mesh, and the log of the run, `get_log(m)`, covers every mesh. Fields on part of the forest, as the vacuum
