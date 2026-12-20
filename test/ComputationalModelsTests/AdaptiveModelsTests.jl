@@ -374,15 +374,14 @@ struct AdaptiveStop <: Exception end
 
 
   @testset "staggered model: relaxed states keep the hanging-node constraints" begin
-    for relaxation in (0.5, :aitken, :iqnils)
+    # a first pass with a factor below 1 mixes the Dirichlet values of the two stages next to a hanging node
+    for relaxation in (0.5, Aitken(ω0=0.5, ωmin=0.5), IQNILS(ω0=0.5, reuse=0))
       m = staggered_model(adaptive_hanging(adaptive_forest(6)); patch=false)
-      solve!(m; stepping=StaggeredStepping(; nsteps=4, max_substeps=2, relaxation), kargsolve=(STAG_INNER, STAG_INNER),
+      solve!(m; stepping=StaggeredStepping(; nsteps=4, max_substeps=1, relaxation), kargsolve=(STAG_INNER, STAG_INNER),
              verbose=false)
-      @test all(map(m.compmodels, m.caches.x⁺) do mi, x
-        y = copy(x)
-        HyperFEM.ComputationalModels.fill_slaves!(y, mi.caches.backend, get_trial_space(mi))
-        norm(y - x, Inf) <= 1e-14 * norm(x, Inf)
-      end)
+      violation(mi, x) =
+        first(HyperFEM.ComputationalModels.constraint_violation(x, mi.caches.backend.condensation, get_trial_space(mi)))
+      @test all(map((mi, x) -> violation(mi, x) <= 1e-14, m.compmodels, m.caches.x⁺))
     end
   end
 

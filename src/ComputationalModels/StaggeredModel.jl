@@ -13,10 +13,9 @@ After the solve of the field in pass `k` the driver sets `x_k = x_{k-1} + ω r_k
 state of the last accepted step). `NoRelaxation` is the plain staggered iteration (ω = 1, the state is
 not touched); `FixedRelaxation(ω)` a constant factor (written as a `Real` in [`StaggeredStepping`](@ref));
 [`Aitken`](@ref) the dynamic one; [`IQNILS`](@ref) a quasi-Newton update built from the passes of the step
-(not a scalar factor). Only the free values are relaxed (the slaves of hanging nodes are then filled from their
-masters). When the model of the field has an
-`injectivity` measure and its Newton uses `InjectivityLS`, ω is cut by the injectivity step of that line
-search along `ω r_k`, so that the relaxed state does not invert elements.
+(not a scalar factor). Only the free values are relaxed; the slaves of hanging nodes are then filled from their
+masters. When the model of the field has an `injectivity` measure and its Newton uses `InjectivityLS`, ω is cut
+by the injectivity step of that line search along `ω r_k`, so that the relaxed state does not invert elements.
 """
 abstract type Relaxation end
 
