@@ -36,6 +36,8 @@ Constraints that make a continuous Lagrangian space `V` of any order, built on a
 [`discrete_model(forest)`](@ref), conforming: each dof on a hanging edge is the interpolation of the dofs of the
 coarse edge. Dirichlet dofs are not constrained (Dirichlet wins). Empty, with the same type, on a conforming mesh or a
 discontinuous space. `FESpaceWithLinearConstraints(c.slaves, c.masters, c.weights, V)` gives the constrained space.
+`hanging_constraints(forest)` is the function `V -> hanging_constraints(forest, V)`, for a space built elsewhere
+(the `constraints` of `L2Projector`, `Transfer`, `Coupling`).
 """
 function hanging_constraints(forest::MeshForest{R,S,NV}, V::SingleFieldFESpace) where {R,S,NV}
   triangulation = get_triangulation(V)
@@ -56,6 +58,13 @@ function hanging_constraints(forest::MeshForest{R,S,NV}, V::SingleFieldFESpace) 
   check_no_chains(rows[1], rows[3])
   DofConstraints(rows...)
 end
+
+# hanging_constraints(forest): the constraints of a space given later
+struct ForestConstraints{F<:MeshForest}
+  forest::F
+end
+(c::ForestConstraints)(V) = hanging_constraints(c.forest, V)
+hanging_constraints(forest::MeshForest) = ForestConstraints(forest)
 
 """
     hanging_constraints(forest::MeshForest, V::MultiFieldFESpace) -> Tuple

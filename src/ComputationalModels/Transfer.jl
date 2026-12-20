@@ -145,7 +145,9 @@ function _find(H::_NodeHash{D}, x) where {D}
   best
 end
 
-function _node_hash(cmap, ids, nodes, ldof, lo, hi, h, ::Val{D}) where {D}
+# `pairs`: slave dof → its master, for the slaves tied to a single master with weight 1 (rule 10: a hanging vertex of
+# order 2 sits on the mid node of the coarse edge; the two dofs are one value, not an ambiguity)
+function _node_hash(cmap, ids, nodes, ldof, lo, hi, h, ::Val{D}, pairs::Dict{Int,Int}) where {D}
   H = _NodeHash{D}(Dict{NTuple{D,Int},Int32}(), Int32[], VectorValue{D,Float64}[], Int32[], Int16[], Int[], Bool[], h)
   s = 4h
   cmap_cache = array_cache(cmap)
@@ -159,7 +161,12 @@ function _node_hash(cmap, ids, nodes, ldof, lo, hi, h, ::Val{D}) where {D}
       g = Int(idc[ldof[n, 1]])
       j = _find(H, x)
       if j != 0
-        H.dof[j] == g || (H.ambiguous[j] = true)
+        if H.dof[j] == g || get(pairs, g, 0) == H.dof[j]
+        elseif get(pairs, H.dof[j], 0) == g              # the stored dof is the slave: keep the master
+          H.cell[j] = cell; H.lnode[j] = n; H.dof[j] = g
+        else
+          H.ambiguous[j] = true
+        end
         continue
       end
       push!(H.x, x); push!(H.cell, cell); push!(H.lnode, n); push!(H.dof, g); push!(H.ambiguous, false)
@@ -184,30 +191,100 @@ function _polish(φ, ξ::Point{D}, x::Point{D}, scale) where {D}
 end
 _polish(φ, ξ, x, scale) = ξ
 
+# Cells by the bucket of their centroid (side: the largest cell diameter): every cell that contains `x` has its
+# centroid in a bucket next to that of `x`. The fallback of Gridap's search, which looks only at the cells of the
+# vertex closest to the point and misses the coarse cell next to a hanging node (or a stretched cell).
+struct _CellBuckets{D}
+  cells::Dict{NTuple{D,Int},Vector{Int32}}
+  centre::Vector{VectorValue{D,Float64}}
+  radius::Vector{Float64}
+  s::Float64
+  shape::Vector{Int8}        # 1 simplex, 2 n-cube, 0 another polytope (not searched here)
+end
+
+function _CellBuckets(trian)
+  coords = get_cell_coordinates(trian)
+  cache = array_cache(coords)
+  D = num_point_dims(trian)
+  centre = Vector{VectorValue{D,Float64}}(undef, length(coords))
+  radius = zeros(length(coords))
+  for cell in eachindex(centre)
+    xs = getindex!(cache, coords, cell)
+    centre[cell] = sum(xs) / length(xs)
+    radius[cell] = maximum(x -> norm(x - centre[cell]), xs)
+  end
+  s = max(2 * maximum(radius; init=0.0), eps())
+  cells = Dict{NTuple{D,Int},Vector{Int32}}()
+  for cell in eachindex(centre)
+    push!(get!(cells, _bucket(centre[cell], s), Int32[]), cell)
+  end
+  shapes = map(Gridap.Geometry.get_reffes(trian)) do reffe
+    p = Gridap.ReferenceFEs.get_polytope(reffe)
+    Int8(Gridap.ReferenceFEs.is_simplex(p) ? 1 : Gridap.ReferenceFEs.is_n_cube(p) ? 2 : 0)
+  end
+  _CellBuckets(cells, centre, radius, s, shapes[Gridap.Geometry.get_cell_type(trian)])
+end
+
+_inside(ξ, shape::Int8, tol) = shape == 1 ? all(≥(-tol), Tuple(ξ)) && sum(Tuple(ξ)) ≤ 1 + tol :
+                               shape == 2 && all(v -> -tol ≤ v ≤ 1 + tol, Tuple(ξ))
+
+# the cell (the lowest number) that contains x and its reference coordinates; (0, nothing) when none does
+function _search_cells(B::_CellBuckets{D}, cmap, cmap_cache, x, scale) where {D}
+  b = _bucket(x, B.s)
+  candidates = Int32[]
+  for δ in Iterators.product(ntuple(_ -> -1:1, D)...), cell in get(B.cells, b .+ δ, ())
+    norm(x - B.centre[cell]) ≤ B.radius[cell] + 1e-8 * scale && push!(candidates, cell)
+  end
+  for cell in sort!(candidates)
+    φ = getindex!(cmap_cache, cmap, cell)
+    ξ = try
+      _polish(φ, evaluate(inverse_map(φ), x), x, scale)
+    catch
+      continue
+    end
+    norm(evaluate(φ, ξ) - x) ≤ 1e-8 * scale && _inside(ξ, B.shape[cell], 1e-10) && return Int(cell), ξ
+  end
+  0, nothing
+end
+
 """
     _locate_in_cells(trian, points, todo, scale) -> cells, ξs
 
 Cell of `trian` and reference coordinates in it of `points[todo]`: Gridap's KD-tree point search (used once, here;
 nothing of it is kept), its inverse map, Newton iterations on top and the check that the point mapped back is the
-point (a point off the mesh is an error, it is never projected or extrapolated).
+point (a point off the mesh is an error, it is never projected or extrapolated). A point that the KD-tree search
+misses (next to a hanging node, in a stretched mesh) is searched in the cells around it (`_CellBuckets`).
 """
+# Gridap's search: 0 when it misses (an error, or `nothing` in Gridap's performance mode); the `try` out of the loop
+@noinline function _gridap_cell(search, x)
+  cell = try
+    Gridap.CellData._point_to_cell!(search, x)
+  catch
+    nothing
+  end
+  cell === nothing ? 0 : Int(cell)
+end
+
 function _locate_in_cells(trian, points, todo, scale)
   cmap = get_cell_map(trian)
   cmap_cache = array_cache(cmap)
   search = Gridap.CellData._point_to_cell_cache(Gridap.CellData.KDTreeSearch(), trian)
   cells = Vector{Int32}(undef, length(todo))
   ξs = Vector{VectorValue{num_cell_dims(trian),Float64}}(undef, length(todo))
+  buckets = nothing
   for (k, p) in enumerate(todo)
     x = points[p]
-    cell = try
-      Gridap.CellData._point_to_cell!(search, x)
-    catch
-      error("HyperFEM: transfer: the destination node $x is not in any cell of the source mesh")
+    cell = _gridap_cell(search, x)
+    if cell == 0
+      buckets === nothing && (buckets = _CellBuckets(trian))
+      cell, ξ = _search_cells(buckets, cmap, cmap_cache, x, scale)
+      cell == 0 && error("HyperFEM: transfer: the destination node $x is not in any cell of the source mesh")
+    else
+      φ = getindex!(cmap_cache, cmap, cell)
+      ξ = _polish(φ, evaluate(inverse_map(φ), x), x, scale)
+      norm(evaluate(φ, ξ) - x) ≤ 1e-8 * scale ||
+        error("HyperFEM: transfer: the destination node $x is not on the source mesh (it is at a distance $(norm(evaluate(φ, ξ) - x)) of its closest cell)")
     end
-    φ = getindex!(cmap_cache, cmap, cell)
-    ξ = _polish(φ, evaluate(inverse_map(φ), x), x, scale)
-    norm(evaluate(φ, ξ) - x) ≤ 1e-8 * scale ||
-      error("HyperFEM: transfer: the destination node $x is not on the source mesh (it is at a distance $(norm(evaluate(φ, ξ) - x)) of its closest cell)")
     cells[k] = cell; ξs[k] = ξ
   end
   cells, ξs
@@ -216,7 +293,7 @@ end
 _coordinate_scale(points) = max(maximum(x -> maximum(abs, Tuple(x)), points; init=0.0), 1.0)
 
 """
-    PointLocation(V, points, node, comp; ncomp=…, match=:auto, tol=1e-10)
+    PointLocation(V, points, node, comp; ncomp=…, match=:auto, tol=1e-10, constraints=nothing)
 
 Locate the destination dofs in the source space `V` (Lagrangian, scalar or vector valued; free and Dirichlet dofs).
 Destination dof `j` is the component `comp[j]` at `points[node[j]]`.
@@ -227,11 +304,14 @@ Destination dof `j` is the component `comp[j]` at `points[node[j]]`.
 - A searched node must lie in a source cell: the point mapped back from the reference coordinates is compared with
   the node and an error is thrown if they differ (a node outside the source mesh is never extrapolated).
 - `ncomp`: number of components of the destination, checked against the source.
+- `constraints`: those of `V` on a mesh with hanging nodes (`hanging_constraints(forest, V)` or
+  `hanging_constraints(forest)`); with them, a hanging node of order 2 on a coarse node is matched, not ambiguous.
 
 The search in the cells uses Gridap's KD-tree point search, once, here; nothing of it is kept.
 """
 function PointLocation(V::SingleFieldFESpace, points::AbstractVector{<:Point}, node::AbstractVector{<:Integer},
-                       comp::AbstractVector{<:Integer}; ncomp::Integer=maximum(comp; init=1), match::Symbol=:auto, tol::Real=1e-10)
+                       comp::AbstractVector{<:Integer}; ncomp::Integer=maximum(comp; init=1), match::Symbol=:auto, tol::Real=1e-10,
+                       constraints=nothing)
   match in (:auto, :search) || error("HyperFEM: PointLocation: match = :$match is not supported (:auto, :search)")
   length(node) == length(comp) || error("HyperFEM: PointLocation: node and comp must have the same length")
   nodes, ldof, ncomp_src = _nodal_layout(V, "source")
@@ -256,12 +336,12 @@ function PointLocation(V::SingleFieldFESpace, points::AbstractVector{<:Point}, n
     scale = max(maximum(abs, lo), maximum(abs, hi), 1.0)
     h = tol * scale
     if match === :auto
-      H = _node_hash(cmap, ids, nodes, ldof, lo, hi, h, Val(D))
+      H = _node_hash(cmap, ids, nodes, ldof, lo, hi, h, Val(D), _coincident_pairs(constraints_on(constraints, V)))
       for (p, x) in enumerate(points)
         j = _find(H, x)
         j == 0 && continue
         H.ambiguous[j] &&
-          error("HyperFEM: PointLocation: the source space has several dofs at the node $(H.x[j]) (discontinuous space or duplicated nodes); use match = :search")
+          error("HyperFEM: PointLocation: the source space has several dofs at the node $(H.x[j]) (discontinuous space or duplicated nodes); use match = :search (or give the `constraints` of a space with hanging nodes)")
         pcell[p] = H.cell[j]; plnode[p] = H.lnode[j]
         nmatched_pts += 1
       end
@@ -312,6 +392,16 @@ end
 
 PointLocation(U::TrialFESpace, args...; kwargs...) = PointLocation(U.space, args...; kwargs...)
 
+_coincident_pairs(::Nothing) = Dict{Int,Int}()
+function _coincident_pairs(c)
+  pairs = Dict{Int,Int}()
+  for (k, s) in enumerate(c.slaves)
+    ms, ws = c.masters[k], c.weights[k]
+    length(ms) == 1 && abs(ws[1] - 1) ≤ 1e-10 && (pairs[Int(s)] = Int(ms[1]))   # round-off of order ≥ 3
+  end
+  pairs
+end
+
 # ---------------------------------------------------------------------------------------------------------------------
 # Transfer between two spaces
 
@@ -342,7 +432,7 @@ function _free_dof_targets(V::SingleFieldFESpace)
 end
 
 """
-    Transfer(U_src, V_dst; match=:auto, tol=1e-10)
+    Transfer(U_src, V_dst; match=:auto, tol=1e-10, constraints=nothing)
 
 Transfer of finite-element functions from the space `U_src` to the free dofs of the space `V_dst` (both
 Lagrangian, on any two meshes or triangulations: a volume and an interface, two non-matching meshes), built once:
@@ -352,7 +442,7 @@ Lagrangian, on any two meshes or triangulations: a volume and an interface, two 
     transfer!(y, T, uh)                      # the same from an FEFunction of U_src
     transfer_transpose!(f, T, g)             # loads: g at the free dofs of V_dst → f at the free dofs of U_src
 
-See [`PointLocation`](@ref) for `match` and `tol`.
+See [`PointLocation`](@ref) for `match`, `tol` and `constraints` (those of `U_src`).
 """
 struct Transfer{L<:PointLocation}
   location::L
@@ -417,14 +507,14 @@ struct _TagCells{P}
   y::Vector{Float64}
 end
 
-_options(p::Coupling) = (p.match, p.tol)
-_options(p) = (:auto, 1e-10)
+_options(p::Coupling) = (p.match, p.tol, p.constraints)
+_options(p) = (:auto, 1e-10, nothing)
 
 function _tag_transfer!(app::DirichletApplicator, i::Int, V, t::DirichletTagDofs, p)
   if app.field[i] !== V || !(app.cache[i] isa _TagTransfer)
-    match, tol = _options(p)
+    match, tol, constraints = _options(p)
     ncomp = _nodal_layout(V, "source")[3]
-    L = PointLocation(V, [x for x in t.coords], t.nodes, t.comps; ncomp, match, tol)
+    L = PointLocation(V, [x for x in t.coords], t.nodes, t.comps; ncomp, match, tol, constraints)
     app.cache[i] = _TagTransfer(L, zeros(length(t.dofs)), zeros(length(t.dofs)))
     app.field[i] = V
   end

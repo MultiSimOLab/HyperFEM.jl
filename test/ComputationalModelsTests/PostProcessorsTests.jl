@@ -124,3 +124,32 @@ const L2_TEST_BACKENDS = Tuple(Symbol.(strip.(split(get(ENV, "HYPERFEM_TEST_BACK
   @test_throws ArgumentError L2Projector(dΩ3; order=0)
   @test_throws ArgumentError L2Projector(dΩ3; mass=:diagonal)
 end
+
+@testset "L2Projector on a mesh with hanging nodes" begin
+  base = CartesianDiscreteModel((0, 1, 0, 1), (4, 4))
+  forest = MeshForest(base)
+  for _ in 1:2
+    cs = map(x -> sum(x) / length(x), get_cell_coordinates(discrete_model(forest)))
+    adapt_mesh!(forest; refine=findall(x -> 0.3 < x[1] < 0.6, cs))
+  end
+  model = discrete_model(forest)
+  dΩ = Measure(Triangulation(model), 4)
+  lin(x) = 2.0 + 3.0 * x[1] - 1.5 * x[2]
+  wave(x) = VectorValue(sin(5x[1]) * x[2], cos(3x[2]))
+  # the projected field satisfies the constraints of its space (continuous): both masses, scalar and vector fields
+  violation(xh, c) = maximum(k -> abs(get_free_dof_values(xh)[c.slaves[k]] -
+    sum(w * get_free_dof_values(xh)[m] for (m, w) in zip(c.masters[k], c.weights[k]))), eachindex(c.slaves))
+  for mass in (:lumped, :consistent)
+    P = L2Projector(dΩ; mass, constraints=hanging_constraints(forest))
+    for f in (x -> sin(5x[1]) * x[2], wave)
+      ph = L2_projection(f, P)
+      @test violation(ph, hanging_constraints(forest, Gridap.FESpaces.get_fe_space(ph))) < 1e-13
+    end
+    # the consistent projection is exact for a field of the conforming space
+    mass === :consistent && @test maximum(abs, get_free_dof_values(L2_projection(lin, P)) -
+                                               get_free_dof_values(interpolate(lin, P.space))) < 1e-12
+  end
+  # without the constraints the lumped value at a hanging node is its own local average
+  @test violation(L2_projection(x -> sin(5x[1]) * x[2], L2Projector(dΩ)),
+                  hanging_constraints(forest, L2Projector(dΩ).space)) > 1e-3
+end

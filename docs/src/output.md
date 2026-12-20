@@ -74,7 +74,7 @@ problems. A complex field written as it is throws an error that names `complex_f
 
 ## Projecting fields
 
-`L2Projector(dΩ; order=1, mass=:lumped, backend=:lazy)` projects a field known at the integration points of `dΩ`
+`L2Projector(dΩ; order=1, mass=:lumped, backend=:lazy, constraints=nothing)` projects a field known at the integration points of `dΩ`
 (a stress, an internal variable) onto the continuous space of order `order`. The mass is assembled once; each
 `L2_projection(x, proj)` (or `L2_projection!(xh, x, proj)`) only integrates `x` against the shape functions, with the
 backend given (`:compiled` with HyperFEMKernels loaded).
@@ -87,6 +87,8 @@ backend given (`:compiled` with HyperFEMKernels loaded).
 
 `interpolate_L2_field(x, dΩ)` does the same in one call (lumped for order 1, consistent for higher orders) and builds
 the projector each time; `L2_projection(x, V, dΩ)` projects onto any space `V`, assembling its mass each time.
+On a mesh with hanging nodes, `constraints = hanging_constraints(forest)` projects onto the conforming space (a
+continuous field), in both functions.
 
 Measured per step with this writer (in HyperShape, issue #257; the same figures within 20 % here) on an Apple M5
 Max (Julia 1.13, 4 threads), three fields (P0, projected P1, P1 vector):

@@ -96,13 +96,15 @@ x, flag = solve!(m; stepping = (nsteps = 10, maxbisec = 5))
   Gridap's skeleton does not contain them. Skeleton terms in a region without refinement are accepted. The forms
   (and the energy) are checked at Λ = 1: a skeleton term that only appears at other stages is not detected.
 - A `StaticLinearModel` with constraints solves its own linear forms (`solve!(m)`); `solve!(m, b)` and the functors
-  (solve with the matrix, L2 projection) are not available yet, nor are `HarmonicModel`,
-  `L2Projector` and the search-based transfer between two meshes (`Transfer(U_src, V_dst)`, `Coupling`) when one
-  has hanging nodes; the transfer between the meshes of an adaptation is below. A `StaggeredModel` of constrained
-  static models is not tested.
+  (solve with the matrix, L2 projection) are not available yet, nor is `HarmonicModel`; the transfer between the
+  meshes of an adaptation is below. A `StaggeredModel` of constrained static models is not tested.
 - `TransientModel(...; constraints)`: the state, the velocity and the acceleration stay conforming; the mass and
   damping matrices have empty slave rows, and the lumped mass of an explicit scheme is that of the conforming
   space (order 1). The skeleton check looks at the forms of the first stage at t = 0 and at the mass and damping.
+- `L2Projector(dΩ; constraints = hanging_constraints(forest))` projects onto the conforming space (a continuous
+  field). The search of points (`Transfer(U_src, V_dst)`, `Coupling`) finds the points next to hanging nodes; with a
+  source of order 2, `constraints` (those of the source) tell a hanging node on a coarse node from a duplicated one.
+  An `Interpolable` of Gridap used directly still uses Gridap's search, which misses such points.
 - `HYPERFEM_CHECK_CONSTRAINTS=1` (environment) checks at every residual of the lazy backend that the state
   satisfies the constraints: for code that changes the state of a model by hand. The compiled operators evaluate at
   a filled copy of the state, so their residual does not depend on the slaves of `x`.
