@@ -326,7 +326,7 @@ struct TransientModel{R,J,S<:TimeScheme,SP,D,N,AP,H<:StageHistory,C,HK,MF,PH,IN,
         c = stage_coefficients!(scheme, hist, 1, 1.0, 1.0)
         ctx = TimeContext(0.0, 1.0, 1, 1, c, hist, history)
         r0, j0 = _stage_forms(res, jac, structured, ctx, neumann, 0.0, identity)
-        check_skeleton(bk, V) do
+        check_skeleton(bk) do
             v, du = get_fe_basis(V), get_trial_fe_basis(U)
             ms = structured ? (mass(du, v),) : ()
             ds = damping === nothing ? () : (damping(du, v),)

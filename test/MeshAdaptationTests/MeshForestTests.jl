@@ -164,3 +164,28 @@ end
   @test active_mesh(f) == before && table_sizes(f) == sizes
 end
 
+
+# Hexahedra: every leaf of the cube is a box, so its volume and its neighbours are exact.
+@testset "MeshForest HEX, every cell with its own local numbering" begin
+  base, centre = rotated_cube(4), Point(0.3, 0.3, 0.3)
+  box(x) = (reduce((a, b) -> min.(a, b), map(p -> p.data, x)), reduce((a, b) -> max.(a, b), map(p -> p.data, x)))
+  touch((a, b), (c, d)) = all(a .<= d) && all(c .<= b)
+  function check(f)
+    boxes, levels = map(box, cell_coordinates(f)), cell_level(f)
+    @test sum(((a, b),) -> prod(b .- a), boxes) == 1.0
+    @test all(abs(levels[i] - levels[j]) <= 1 for i in eachindex(boxes) for j in 1:i-1 if touch(boxes[i], boxes[j]))
+  end
+  f, g = MeshForest(base), MeshForest(base)
+  start = active_mesh(f)
+  for step in 1:4
+    adapt_mesh!(f; refine=cells_near(f, centre, 0.5^step))
+    adapt_mesh!(g; refine=reverse(cells_near(g, centre, 0.5^step)))
+    check(f)
+  end
+  @test maximum(cell_level(f)) == 4 && active_mesh(f) == active_mesh(g)
+  change = adapt_mesh!(f; refine=cells_near(f, Point(0.9, 0.1, 0.9), 0.25), coarsen=:)
+  @test any(<(0), change.level_change) && any(>(0), change.level_change)
+  check(f)
+  while !isempty(adapt_mesh!(f; coarsen=:)) end
+  @test active_mesh(f) == start && isempty(f.vertices.lookup)
+end

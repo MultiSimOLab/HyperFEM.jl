@@ -102,3 +102,39 @@ end
     @test typeof(hanging_constraints(conforming, V0)) == typeof(c) && !isempty(c)
   end
 end
+
+# Hanging faces and edges, inside and on the boundary, between cells with different local numberings. Order 3 has
+# several dofs per edge and face, so it needs their relative orientation.
+@testset "hanging_constraints HEX" begin
+  function adapted_cube(; warp=0.0)
+    f = MeshForest(rotated_cube(3; warp))
+    for step in 1:2
+      adapt_mesh!(f; refine=cells_close(discrete_model(f), Point(0.0, 0.3, 0.3), 0.5^step))
+    end
+    f
+  end
+  function patch_error(f, T, order, u, source)
+    model = discrete_model(f)
+    dΩ = Measure(Triangulation(model), 2order)
+    V = TestFESpace(model, ReferenceFE(lagrangian, T, order); conformity=:H1, dirichlet_tags="boundary")
+    c = hanging_constraints(f, V)
+    uh = condensed_solution((u, v) -> ∫(∇(u) ⊙ ∇(v))dΩ, v -> ∫(source ⋅ v)dΩ, TrialFESpace(V, u), V, c)
+    @test !isempty(c)
+    e = uh - u
+    sqrt(sum(∫(e ⋅ e)dΩ))
+  end
+  s(x) = 1 + x[1] + 2x[2] - x[3]                       # |∇s|² = 6
+  f = adapted_cube()
+  @test patch_error(f, VectorValue{3,Float64}, 2, x -> VectorValue(s(x)^2, -s(x)^2, x[1] * x[3]),
+                    x -> VectorValue(-12.0, 12.0, 0.0)) < 1e-11
+  @test patch_error(f, Float64, 3, x -> s(x)^3, x -> -36s(x)) < 1e-10
+  @test patch_error(adapted_cube(warp=2.0), Float64, 2, s, x -> 0.0) < 1e-11
+
+  # A Dirichlet tag without the border of its face (tag_25: the inside of x = 0): the hanging nodes on it would depend
+  # on the free dofs of the border
+  f = MeshForest(CartesianDiscreteModel((0, 1, 0, 1, 0, 1), (2, 2, 2)))
+  adapt_mesh!(f; refine=1)
+  space(tag) = TestFESpace(discrete_model(f), ReferenceFE(lagrangian, Float64, 1); conformity=:H1, dirichlet_tags=tag)
+  @test !isempty(hanging_constraints(f, space("boundary")))
+  @test_throws ArgumentError hanging_constraints(f, space("tag_25"))
+end

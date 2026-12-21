@@ -403,22 +403,19 @@ end
 #    					 Skeleton terms
 #*******************************************************************************
 
-# Gridap's skeleton does not contain the hanging faces: a jump term on a skeleton whose region is crossed by them
-# would silently miss their contribution. A hanging face is inside the region (the cells on both sides of the faces
-# of the skeleton) when, for some slave s, the region has a cell with s (the fine side) and a cell that has all the
-# masters of s but not s (the coarse side).
+# Gridap's skeleton does not contain the hanging faces: a jump term on a skeleton whose region has cells on both sides
+# of one of them would silently miss its contribution. The pairs of cells are those of `hanging_constraints`;
+# constraints made by hand have none and are not checked.
 
 # `contributions()` gives the domain contributions of the forms; only called with constraints.
-check_skeleton(contributions, ::AbstractBackend, V) = nothing
-function check_skeleton(contributions, b::ConstrainedBackend, V)
+check_skeleton(contributions, ::AbstractBackend) = nothing
+function check_skeleton(contributions, b::ConstrainedBackend)
   for dc in contributions()
     dc isa DomainContribution || continue
     for trian in get_domains(dc)
-      D = num_cell_dims(get_background_model(trian))
-      glue = Gridap.Geometry.get_glue(trian, Val(D))
-      glue isa Gridap.Geometry.SkeletonPair || continue
-      region = unique(vcat(glue.plus.tface_to_mface, glue.minus.tface_to_mface))
-      hanging_face_inside(b.constraints, V, region) && throw(ArgumentError(
+      region = skeleton_region(trian)
+      region === nothing && continue
+      hanging_face_inside(b.constraints, region) && throw(ArgumentError(
         "HyperFEM: the form integrates on a skeleton (interior faces) of a region crossed by hanging faces. " *
         "Gridap's skeleton does not contain the hanging faces, so their jump terms would be missing; terms " *
         "across hanging faces are not supported yet. Keep the refinement out of the region of that integral."))
@@ -427,33 +424,25 @@ function check_skeleton(contributions, b::ConstrainedBackend, V)
   nothing
 end
 
-function hanging_face_inside(constraints, V, region)
-  Vs = field_spaces(V)
-  cs = _constraint_list(constraints)
-  any(f -> !_is_empty_constraint(cs[f]) && _hanging_face_inside(cs[f], Vs[f], region), eachindex(cs))
+# The cells of the model whose interior faces the skeleton stands for (`nothing` if `trian` is not a skeleton): those
+# of the triangulation it was built from, or all the cells of the model. If it has only some of the interior faces (a
+# tag, a mask), the cells next to them.
+function skeleton_region(trian)
+  D = num_cell_dims(get_background_model(trian))
+  glue = Gridap.Geometry.get_glue(trian, Val(D))
+  glue isa Gridap.Geometry.SkeletonPair || return nothing
+  composite = trian isa Gridap.Geometry.CompositeTriangulation
+  model = get_background_model(composite ? trian.dtrian : trian)
+  boundary = Gridap.Geometry.get_isboundary_face(Gridap.Geometry.get_grid_topology(model), num_cell_dims(trian))
+  num_cells(trian) == count(!, boundary) || return vcat(glue.plus.tface_to_mface, glue.minus.tface_to_mface)
+  composite ? Gridap.Geometry.get_glue(trian.rtrian, Val(D)).tface_to_mface : 1:num_cells(model)
 end
 
-function _hanging_face_inside(c, V, region)
-  cell_dofs = get_cell_dof_ids(V)
-  ns = length(c.slaves)
-  index = Dict{Int32,Int}(Int32(s) => k for (k, s) in enumerate(c.slaves))
-  by_master = Dict{Int32,Vector{Int}}()          # slaves listed under their first master
-  for k in 1:ns
-    push!(get!(by_master, Int32(first(c.masters[k])), Int[]), k)
+function hanging_face_inside(constraints, region)
+  cells = Set{Int32}(region)
+  any(_constraint_list(constraints)) do c
+    hasproperty(c, :hanging_faces) && any(((coarse, fine),) -> coarse in cells && fine in cells, c.hanging_faces)
   end
-  fine, coarse = falses(ns), falses(ns)
-  cache = Gridap.Arrays.array_cache(cell_dofs)
-  for cell in region
-    dofs = Gridap.Arrays.getindex!(cache, cell_dofs, cell)
-    for d in dofs
-      k = get(index, Int32(d), 0)
-      k != 0 && (fine[k] = true)
-      for k in get(by_master, Int32(d), ())
-        !(c.slaves[k] in dofs) && all(m -> m in dofs, c.masters[k]) && (coarse[k] = true)
-      end
-    end
-  end
-  any(fine .& coarse)
 end
 
 #*******************************************************************************

@@ -64,16 +64,16 @@ solve!(m; stepping=(nsteps=20, maxbisec=4), post)
 ## Meshes with hanging nodes
 
 On a mesh refined with `MeshForest` and `adapt_mesh!` (see `HyperFEM.MeshAdaptation`), the continuous spaces of
-`discrete_model(forest)` are not conforming: the dofs on a hanging edge must be the interpolation of the dofs of the
-coarse edge. `hanging_constraints(forest, V)` gives these constraints and the keyword `constraints` of
-`StaticNonlinearModel` and `StaticLinearModel` imposes them. The model keeps the full space of Gridap, where the dofs
-on hanging edges (slaves) are ordinary free dofs, and solves the condensed system `Cᵀ A C`, `Cᵀ r` (`C` the matrix of
-the constraints), assembled into the full-size matrix: the rows and columns of the slaves hold only a diagonal (the
-matrix and vector of the model, `m.caches.K` and `m.caches.b`, are this condensed system). The state is filled after
-every change (`x[s] = Σ w x[m] + Σ w g`, with the Dirichlet values `g`), so the energy, the line searches, `post`,
-`state_updater`, `on_converged` and `get_state` always see a conforming function. `xh⁻` is conforming when it has a
-trial space of its own; on the space of `xh` (the default) its slaves follow the Dirichlet values of the previous
-step while the space already holds the new ones.
+`discrete_model(forest)` are not conforming: the dofs on a hanging edge (or face, in 3D) must be the interpolation of
+the dofs of the coarse one. The base mesh has triangles, quadrilaterals or hexahedra. `hanging_constraints(forest, V)`
+gives these constraints and the keyword `constraints` of `StaticNonlinearModel` and `StaticLinearModel` imposes them.
+The model keeps the full space of Gridap, where the dofs on hanging edges and faces (slaves) are ordinary free dofs,
+and solves the condensed system `Cᵀ A C`, `Cᵀ r` (`C` the matrix of the constraints), assembled into the full-size
+matrix: the rows and columns of the slaves hold only a diagonal (the matrix and vector of the model, `m.caches.K` and
+`m.caches.b`, are this condensed system). The state is filled after every change (`x[s] = Σ w x[m] + Σ w g`, with the
+Dirichlet values `g`), so the energy, the line searches, `post`, `state_updater`, `on_converged` and `get_state`
+always see a conforming function. `xh⁻` is conforming when it has a trial space of its own; on the space of `xh` (the
+default) its slaves follow the Dirichlet values of the previous step while the space already holds the new ones.
 
 ```julia
 forest = MeshForest(base)                  # tags of `base` first: the refined models inherit them
@@ -96,9 +96,26 @@ x, flag = solve!(m; stepping = (nsteps = 10, maxbisec = 5))
   or `constraints = c` in `PETScSolver(U; …)` and `AMGSolver(U; …)` of a multi-field space (zero modes on the
   slaves; AlgebraicMultigrid gives the same iterations without it, PETSc's AMG has not been measured). The
   geometric multigrid of a refined hierarchy (`HMultigridSolver`) is not for meshes with hanging nodes.
-- Terms on a skeleton (jumps across interior faces) are rejected when their region is crossed by hanging faces:
-  Gridap's skeleton does not contain them. Skeleton terms in a region without refinement are accepted. The forms
-  (and the energy) are checked at Λ = 1: a skeleton term that only appears at other stages is not detected.
+- Terms on a skeleton (jumps across interior faces) are rejected when their region has cells on both sides of a
+  hanging face: Gridap's skeleton does not contain these faces. The region is the triangulation the skeleton was built
+  from, or the model. For a skeleton of selected faces (`tags`) it is the cells next to them: an interface refined on
+  one side only is not detected, and one that crosses the border of the refined zone is rejected even if its own faces
+  are conforming. The check needs the constraints of `hanging_constraints` (not made by hand) and a continuous field:
+  with discontinuous fields alone nothing is checked. The forms (and the energy) are checked at Λ = 1: a skeleton term
+  that only appears at other stages is not detected.
+- Dirichlet tags must be closed: a face with its edges and vertices under the same name (a Gmsh physical surface alone
+  does not have them). Otherwise a hanging Dirichlet node would depend on a free node of the border, and
+  `hanging_constraints` gives an error when the refinement reaches it. The same happens on the edge shared by two
+  faces with different masks (symmetry planes), which takes only the mask of the first one: give the edge its own tag
+  in the base model and put it first, with both masks:
+
+  ```julia
+  Gridap.Geometry.add_tag_from_tags_intersection!(get_face_labeling(base), "x0_y0", ["x0", "y0"])
+  bc = BoundaryConditions(BoundaryCondition("x0_y0", g; mask = (true, true, false)),
+                          BoundaryCondition("x0", g; mask = (true, false, false)),
+                          BoundaryCondition("y0", g; mask = (false, true, false)))
+  ```
+
 - A `StaticLinearModel` with constraints solves its own linear forms (`solve!(m)`); `solve!(m, b)` and the functors
   (solve with the matrix, L2 projection) are not available yet, nor is `HarmonicModel`; the transfer between the
   meshes of an adaptation is below. A `StaggeredModel` of constrained static models is not tested.

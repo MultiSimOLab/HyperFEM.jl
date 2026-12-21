@@ -241,5 +241,32 @@ l2(e, dΩ) = sqrt(sum(∫(e ⋅ e)dΩ))
     Vc = FESpaceWithLinearConstraints(c.slaves, c.masters, c.weights, V)
     uc = solve(AffineFEOperator(jumps(coarse), v -> ∫(v)dΩ, TrialFESpace(Vc, 0.0), Vc))
     @test l2(FEFunction(U, x) - uc, dΩ) <= 1e-12
+
+    # exact in the region: a coarse cell whose only neighbours inside are across the hanging face is rejected; cells
+    # that touch the refined ones only by an edge (3D) are accepted
+    function accepts(base, inside)
+      forest = MeshForest(base)
+      adapt_mesh!(forest; refine=1)
+      model = discrete_model(forest)
+      cells = findall(x -> inside(x[1] < 1, x[2] < 1), map(x -> sum(x) / length(x), get_cell_coordinates(model)))
+      V = TestFESpace(model, ReferenceFE(lagrangian, Float64, 1); conformity=:H1)
+      dΩ, dΛ = Measure(Triangulation(model), 2), Measure(SkeletonTriangulation(Triangulation(model, cells)), 2)
+      a(u, v) = ∫(u * v)dΩ + ∫(jump(∇(u)) ⋅ jump(∇(v)))dΛ
+      try
+        StaticLinearModel(v -> ∫(v)dΩ, a, TrialFESpace(V), V, nothing; constraints=hanging_constraints(forest, V))
+        true
+      catch e
+        e isa ArgumentError ? false : rethrow()
+      end
+    end
+    G = Gridap.Geometry
+    flat = G.UnstructuredDiscreteModel(CartesianDiscreteModel((0, 2, 0, 2), (2, 2)))
+    slab = CartesianDiscreteModel((0, 2, 0, 2, 0, 1), (2, 2, 1))
+    @test !accepts(flat, (left, bottom) -> bottom)
+    @test !accepts(slab, (left, bottom) -> bottom)
+    @test accepts(slab, (left, bottom) -> left == bottom)
+    X = map(x -> Point(x[1], x[2], x[1] * x[2]), G.get_node_coordinates(flat))
+    surface = G.UnstructuredGrid(X, G.get_cell_node_ids(flat), G.get_reffes(flat), G.get_cell_type(flat))
+    @test !accepts(G.UnstructuredDiscreteModel(surface), (left, bottom) -> true)
   end
 end

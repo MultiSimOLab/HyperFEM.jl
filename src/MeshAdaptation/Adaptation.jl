@@ -1,6 +1,6 @@
 # Splitting, merging, 2:1 balance and the public `adapt_mesh!`.
 
-function acquire_vertex!(forest::MeshForest, key::PointKey, x)
+function acquire_vertex!(forest::MeshForest, key, x)
   vertices, vertex_level = forest.vertices, forest.active.vertex_level
   vertex = get(vertices.lookup, key, Int32(0))
   if vertex == 0
@@ -19,7 +19,7 @@ function acquire_vertex!(forest::MeshForest, key::PointKey, x)
   vertex
 end
 
-function release_vertex!(forest::MeshForest, key::PointKey)
+function release_vertex!(forest::MeshForest, key)
   vertices = forest.vertices
   vertex = vertices.lookup[key]
   vertices.owners[vertex] -= 1
@@ -79,7 +79,7 @@ function merge_family!(forest::MeshForest, node)
   nothing
 end
 
-# A leaf of level l breaks the 2:1 balance if a leaf of level >= l+2 touches it (by an edge or a vertex). It is
+# A leaf of level l breaks the 2:1 balance if a leaf of level >= l+2 touches it (by a face, an edge or a vertex). It is
 # enough to look at its vertices and at the new points it would create that already exist. A finer leaf at a new
 # point raises the level of all the corners the point is the mean of, so only those points are looked up.
 function is_unbalanced(forest::MeshForest, node)
