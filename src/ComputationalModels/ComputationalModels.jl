@@ -1,6 +1,6 @@
 module ComputationalModels
 using HyperFEM.Backends
-using HyperFEM.Backends: ConstrainedBackend
+using HyperFEM.Backends: ConstrainedBackend, matrix_free
 using HyperFEM.PhysicalModels
 using HyperFEM.Solvers
 

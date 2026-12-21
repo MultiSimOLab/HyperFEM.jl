@@ -143,6 +143,33 @@ l2(e, dΩ) = sqrt(sum(∫(e ⋅ e)dΩ))
     for case in 1:3
       length(CONSTRAINT_TEST_BACKENDS) == 2 && @test same(xs[(:compiled, case)], xs[(:lazy, case)]; rtol=1e-10)
     end
+    # the matrix-free tangent, condensed on the fly (GMRES with the lagged condensed matrix): the solution of the
+    # reduced space (without the Dirichlet projection, which fails with the matrix-free tangent on any mesh: issue)
+    if :compiled in CONSTRAINT_TEST_BACKENDS
+      U = TrialFESpace(V, bc, 0.0)
+      ls = MatrixFreeSolver(; krylov=:gmres, rtol=1e-12, maxiter=500, preconditioner=LaggedAssembled(LUSolver(); every=2))
+      m = StaticNonlinearModel(res, jac, U, V, bc; nls=NewtonRaphson(ls; rtol=1e-11, atol=1e-11, maxiter=20),
+                               backend=CompiledBackend(jacobian=:matrixfree), constraints=c)
+      _, flag = solve!(m; stepping=(nsteps=10, maxbisec=5))
+      @test flag == 1 && violation(get_free_dof_values(get_state(m)), c, U) <= 1e-12
+      @test l2(get_state(m) - uc, dΩ) <= 1e-10
+    end
+  end
+
+  # Rule 11: the near null space of the conforming space is zero on the slaves (and the plain one without constraints)
+  @testset "near_nullspace" begin
+    forest = band_forest()
+    model = discrete_model(forest)
+    V = TestFESpace(model, ReferenceFE(lagrangian, VectorValue{2,Float64}, 2), dirichlet_tags=["bottom"])
+    Q = TestFESpace(model, ReferenceFE(lagrangian, Float64, 1))
+    c, cq = hanging_constraints(forest, V), hanging_constraints(forest, Q)
+    for (U, cs, slaves) in ((V, c, Int.(c.slaves)),
+                            (MultiFieldFESpace([V, Q]), (c, cq), [Int.(c.slaves); num_free_dofs(V) .+ Int.(cq.slaves)]))
+      N0, N = near_nullspace(U), near_nullspace(U; constraints=cs)
+      @test near_nullspace(U; constraints=nothing) == N0
+      B = copy(N0); B[slaves, :] .= 0.0
+      @test iszero(N[slaves, :]) && N' * N ≈ I && norm(N * (N' * B) - B) <= 1e-10 * norm(B)
+    end
   end
 
   @testset "u–p, constraints on both fields" begin

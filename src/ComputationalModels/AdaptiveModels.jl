@@ -217,8 +217,13 @@ end
 _dirichlet_copies(U::MultiFieldFESpace) = map(Ui -> copy(get_dirichlet_dof_values(Ui)), U.spaces)
 _dirichlet_copies(U) = copy(get_dirichlet_dof_values(U))
 
+# Called at every mesh change, before the model of the new mesh is built (HyperFEMKernels empties its caches of tables
+# by triangulation, so that the old meshes can be freed)
+const MESH_CHANGE_HOOKS = Function[]
+
 # The only place where the model of the adaptive model is replaced
 function _change_mesh!(a::AdaptiveModel, old::ComputationalModel, change, guess, st, ad, run; load, post, verbose)
+    foreach(f -> f(), MESH_CHANGE_HOOKS)
     new = try
         _recipe_model(a.setup(a.mesh))
     catch
