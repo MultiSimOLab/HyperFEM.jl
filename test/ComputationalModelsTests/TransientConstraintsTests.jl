@@ -113,6 +113,15 @@ tc_nls() = NewtonRaphson(LUSolver(); maxiter=10, atol=1e-13, rtol=1e-12, verbose
         xg, flag = solve!(mg; stepping=TimeStepping(; Δt=0.1, t_end=0.3))
         @test flag == 1
         @test norm(xg - get_free_dof_values(interpolate(x -> 0.3L(x), U)), Inf) <= 1e-10
+        if backend === :compiled          # the matrix-free tangent of the general level, condensed on the fly
+          ls = MatrixFreeSolver(; krylov=:gmres, rtol=1e-10, maxiter=500,
+                                preconditioner=LaggedAssembled(LUSolver()))
+          mf = TransientModel(resg, jacg, TrialFESpace(V, bc, 0.0), V, bc; scheme=TCS.BDF(1), constraints=c,
+                              nls=NewtonRaphson(ls; maxiter=10, atol=1e-11, rtol=1e-11),
+                              backend=CompiledBackend(jacobian=:matrixfree))
+          x, flag = solve!(mf; stepping=TimeStepping(; Δt=0.1, t_end=0.3))
+          @test flag == 1 && norm(x - xg, Inf) <= 1e-10
+        end
         # Dirichlet values at t = 0 and a zero initial state that does not satisfy them at the slaves: the start fills it
         # (the initial derivative is solved at that state)
         bc1 = BoundaryConditions(BoundaryCondition("boundary", L, t -> 1 + t))

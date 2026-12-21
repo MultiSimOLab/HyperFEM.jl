@@ -377,21 +377,21 @@ own block (a mode of u is zero on φ). Modes that vanish on the free dofs (e.g. 
 constrained by Dirichlet conditions) are dropped; an error if none is left. A vector field with fewer
 or more components than the space dimension gets its translations only. Independent of the Dirichlet values, so it is
 computed once per space and passed to the solver: `PETScSolver(:cg, :gamg; nullspace = near_nullspace(U))`.
-With constraints between dofs (hanging nodes, `constraints` of the model: one object, or one per field of a multi-field
-space with `nothing` for a field without them) the modes are zero on the slaves, where the condensed tangent holds only
-a diagonal. AlgebraicMultigrid (`AMGSolver`) gives the same iterations either way (it leaves out the rows with only a
-diagonal); PETSc's GAMG and BoomerAMG have not been measured.
+`constraints` (hanging nodes, those of the model): the modes are zero on the slaves, where the condensed tangent holds
+only a diagonal (AlgebraicMultigrid gives the same iterations without it; PETSc's AMG not measured).
 """
 function near_nullspace(U::SingleFieldFESpace; constraints=nothing)
   cols = [get_free_dof_values(interpolate(f, U)) for f in _modes(U)]
   _orthonormal(_zero_slaves!(reduce(hcat, cols), constraints, U))
 end
 
+_zero_slaves!(B, c::Tuple{Any}, U::SingleFieldFESpace) = _zero_slaves!(B, c[1], U)
 _zero_slaves!(B, c, ::SingleFieldFESpace) = (c === nothing || (B[c.slaves, :] .= 0.0); B)
 function _zero_slaves!(B, cs, U::MultiFieldFESpace)
   cs === nothing && return B
   cs isa Union{Tuple,AbstractVector} && length(cs) == num_fields(U) || throw(ArgumentError(
-    "HyperFEM: near_nullspace: the constraints of a multi-field space are one per field (`nothing` for a field without them)"))
+    "HyperFEM: near_nullspace: the constraints of a multi-field space are one per field (`nothing` for a field " *
+    "without them)"))
   for (r, c) in zip(field_ranges(U), cs)
     c === nothing || (B[r[c.slaves], :] .= 0.0)
   end

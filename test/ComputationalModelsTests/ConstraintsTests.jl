@@ -143,20 +143,21 @@ l2(e, dΩ) = sqrt(sum(∫(e ⋅ e)dΩ))
     for case in 1:3
       length(CONSTRAINT_TEST_BACKENDS) == 2 && @test same(xs[(:compiled, case)], xs[(:lazy, case)]; rtol=1e-10)
     end
-    # the matrix-free tangent, condensed on the fly (GMRES with the lagged condensed matrix): the solution of the
-    # reduced space (without the Dirichlet projection, which fails with the matrix-free tangent on any mesh: issue)
+    # the matrix-free tangent, condensed on the fly (GMRES with the lagged condensed matrix), with the projection of the
+    # moving top boundary: the solution of the reduced space
     if :compiled in CONSTRAINT_TEST_BACKENDS
       U = TrialFESpace(V, bc, 0.0)
-      ls = MatrixFreeSolver(; krylov=:gmres, rtol=1e-12, maxiter=500, preconditioner=LaggedAssembled(LUSolver(); every=2))
+      ls = MatrixFreeSolver(; krylov=:gmres, rtol=1e-10, maxiter=500,
+                            preconditioner=LaggedAssembled(LUSolver(); every=2))
       m = StaticNonlinearModel(res, jac, U, V, bc; nls=NewtonRaphson(ls; rtol=1e-11, atol=1e-11, maxiter=20),
                                backend=CompiledBackend(jacobian=:matrixfree), constraints=c)
-      _, flag = solve!(m; stepping=(nsteps=10, maxbisec=5))
+      _, flag = solve!(m; ProjectDirichlet=true, stepping=(nsteps=10, maxbisec=5))
       @test flag == 1 && violation(get_free_dof_values(get_state(m)), c, U) <= 1e-12
       @test l2(get_state(m) - uc, dΩ) <= 1e-10
     end
   end
 
-  # Rule 11: the near null space of the conforming space is zero on the slaves (and the plain one without constraints)
+  # The near null space of the conforming space is zero on the slaves (and the plain one without constraints)
   @testset "near_nullspace" begin
     forest = band_forest()
     model = discrete_model(forest)
