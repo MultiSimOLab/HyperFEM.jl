@@ -86,12 +86,16 @@ x, flag = solve!(m; stepping = (nsteps = 10, maxbisec = 5))
 ```
 
 - Both backends: `:lazy` condenses Gridap's assembly in place; `:compiled` (`using HyperFEMKernels`) hands the
-  constraints to the kernel operators, which condense while assembling. They give the same system. A
-  `StaticNonlinearModel` with `CompiledBackend(jacobian = :matrixfree)` refuses constraints (the Newton needs the
-  assembled tangent); the linear drivers always assemble.
+  constraints to the kernel operators, which condense while assembling. They give the same system. With
+  `CompiledBackend(jacobian = :matrixfree)` the nonlinear drivers apply the condensed tangent without assembling it
+  (`MatrixFreeSolver`; HyperFEMKernels 0.3.3): precondition it with `LaggedAssembled`, which assembles the condensed
+  matrix; `BlockJacobi`, `Chebyshev` and `PMultigrid` do not take constraints yet and say so. The linear drivers and
+  the structured level of `TransientModel` (a `mass` form) always assemble.
 - HyperFEM's `NewtonRaphson` only, which fills the slaves of every increment. Any linear solver runs on the
-  condensed matrix; preconditioners that use the near null space (AMG, geometric multigrid) are not adapted to the
-  slave rows yet.
+  condensed matrix. For AMG, give the near null space of the conforming space: `near_nullspace(U; constraints = c)`,
+  or `constraints = c` in `PETScSolver(U; …)` and `AMGSolver(U; …)` of a multi-field space (zero modes on the
+  slaves; AlgebraicMultigrid gives the same iterations without it, PETSc's AMG has not been measured). The
+  geometric multigrid of a refined hierarchy (`HMultigridSolver`) is not for meshes with hanging nodes.
 - Terms on a skeleton (jumps across interior faces) are rejected when their region is crossed by hanging faces:
   Gridap's skeleton does not contain them. Skeleton terms in a region without refinement are accepted. The forms
   (and the energy) are checked at Λ = 1: a skeleton term that only appears at other stages is not detected.

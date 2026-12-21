@@ -319,6 +319,8 @@ struct TransientModel{R,J,S<:TimeScheme,SP,D,N,AP,H<:StageHistory,C,HK,MF,PH,IN,
         end
         bk = constrained(as_backend(backend), constraints, U, V)
         check_constrained_solver(bk, nls)
+        structured && matrix_free(bk) && throw(ArgumentError("HyperFEM: the structured level (a `mass` form) needs the " *
+            "assembled tangent: use `CompiledBackend(jacobian = :assembled)` or write the inertia in the forms (general level)"))
         assem = assembler(bk, assem_U, U, V)
         # inner operator of the first stage at t = 0 (its structure is reused by every stage)
         c = stage_coefficients!(scheme, hist, 1, 1.0, 1.0)

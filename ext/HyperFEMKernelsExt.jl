@@ -184,6 +184,9 @@ end
 HyperFEMKernels.KernelState(model::PhysicalModel, points) = KernelState(model, initial_state(model), points)
 HyperFEMKernels.KernelState(model::PhysicalModel, A0, points) = build_state(KernelState, model, A0, points)
 
+# The geometry tables of the states, kept by triangulation, are dropped at every mesh change of an adaptive model
+__init__() = push!(HyperFEM.ComputationalModels.MESH_CHANGE_HOOKS, HyperFEMKernels.empty_caches!)
+
 # States after an adaptation: the gather of a QuadratureTransfer on the dense matrices
 function HyperFEM.ComputationalModels.transfer!(new::KernelState, Q::HyperFEM.ComputationalModels.QuadratureTransfer,
                                                 old::KernelState)

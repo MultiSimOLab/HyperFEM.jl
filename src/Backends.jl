@@ -21,8 +21,9 @@ struct LazyBackend <: AbstractBackend end
 The weak forms compiled into fused, threaded kernels by HyperFEMKernels (`KernelOperator`); `backend = :compiled`.
 Needs `using HyperFEMKernels` (extension HyperFEMKernelsExt); without it every use fails with a clear error.
 
-- `jacobian = :matrixfree`: the nonlinear drivers hand the Newton a matrix-free tangent that only a solver of the
-  operator accepts (`HyperFEMKernels.MatrixFreeSolver`); linear drivers and the Dirichlet projection keep assembling.
+- `jacobian = :matrixfree`: the nonlinear drivers (and their Dirichlet projection) hand the Newton a matrix-free
+  tangent that only a solver of the operator accepts (`HyperFEMKernels.MatrixFreeSolver`), with constraints too
+  (condensed on the fly); the linear drivers and the structured level of `TransientModel` assemble.
 - `nthreads`: threads of the assembly.
 - `linear_maps = false`: dual numbers everywhere instead of the linear-map shortcut (to locate a difference
   with `:lazy`).
@@ -68,6 +69,10 @@ struct ConstrainedBackend{B<:AbstractBackend,C,K} <: AbstractBackend
   condensation::K
 end
 backend_name(b::ConstrainedBackend) = backend_name(b.backend)
+# whether the tangent is applied without assembling it
+matrix_free(b::CompiledBackend) = b.jacobian === :matrixfree
+matrix_free(b::ConstrainedBackend) = matrix_free(b.backend)
+matrix_free(::AbstractBackend) = false
 not_available(b::ConstrainedBackend, what::String) = not_available(b.backend, what)
 
 "Error of a backend whose implementation is not loaded or does not cover `what`."
