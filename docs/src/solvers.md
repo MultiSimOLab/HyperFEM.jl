@@ -247,6 +247,23 @@ Rules of the function and of the run:
   warns once, with the list of fields. It checks the fields built on all the cells of the mesh. The models used
   without an `AdaptiveModel` do not know the forest and cannot warn.
 
+### Cost of a mesh change
+
+Every stage grows linearly with the number of cells. Seconds for about 1 million cells of order 1, when a refined ring
+moves (Apple M5 Max, Julia 1.13, one thread, `backend = :compiled`, hyperelasticity):
+
+| | quadrilaterals | triangles | tetrahedra | hexahedra |
+|:--|--:|--:|--:|--:|
+| degrees of freedom | 1.9 M | 1.0 M | 0.5 M | 2.9 M |
+| new mesh and `hanging_constraints` | 0.20 | 0.17 | 1.0 | 1.3 |
+| `Transfer` of one field (build) | 0.47 | 0.49 | 0.47 | 0.64 |
+| model on the new mesh | 2.1 | 1.4 | 4.3 | 16 |
+| one residual and tangent | 0.72 | 0.57 | 1.3 | 3.4 |
+
+Most of the cost of a change is the new model, as on a new fixed mesh, and with `stabilize = :step` the step that is
+solved again. The constraints add at most 8 % to the residual and tangent on meshes of 25 000 cells or more; building
+the model of quadratic hexahedra takes 1.6 times as long with them.
+
 ### Staggered models
 
 The function may return a [`StaggeredModel`](@ref): the whole coupled problem on the current mesh, with every field

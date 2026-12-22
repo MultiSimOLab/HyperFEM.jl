@@ -12,6 +12,7 @@
 
 - a library of constitutive models with **analytical derivatives**, written with tensor algebra;
 - weak forms, boundary conditions and **monolithic, staggered and transient** drivers for nonlinear solid mechanics;
+- adaptive meshes in 2D and 3D (hanging nodes, refinement and coarsening) in static, staggered and transient runs;
 - adaptive load stepping, Newton–Raphson with line searches, and solvers for large problems (PETSc, algebraic and
   geometric multigrid, matrix-free Newton with compiled kernels through `HyperFEMKernels`).
 
