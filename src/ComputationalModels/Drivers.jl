@@ -305,7 +305,7 @@ struct StaticNonlinearModel{A,B,C,D,E,F,G,H} <: ComputationalModel
         _jac = jac(1.0)
         bk = constrained(as_backend(backend), constraints, U, V)
         check_constrained_solver(bk, nls)
-        check_skeleton(bk, V) do
+        check_skeleton(bk) do
             v = get_fe_basis(V)
             e = energy === nothing ? () : (energy(1.0)(xh),)
             (_res(xh, v), _jac(xh, get_trial_fe_basis(U), v), e...)
@@ -583,7 +583,7 @@ struct StaticLinearModel{A,B,C,D,E} <: ComputationalModel
         multi = lf isa AbstractVector
         spaces = multi ? repeat_spaces(length(lf), U0, V0) : (U0, V0)
         bk = constrained(as_backend(backend), constraints, U0, V0)
-        check_skeleton(bk, V0) do
+        check_skeleton(bk) do
             v = get_fe_basis(V0)
             (bf(get_trial_fe_basis(U0), v), (l(v) for l in (multi ? lf : (lf,)) if l isa Function)...)
         end

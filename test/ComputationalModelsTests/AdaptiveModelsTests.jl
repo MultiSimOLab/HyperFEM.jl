@@ -180,6 +180,43 @@ struct AdaptiveStop <: Exception end
     end
   end
 
+  @testset "patch test across mesh changes, hexahedra" begin
+    G = TensorValue(0.10, -0.04, 0.02, 0.05, 0.08, -0.03, 0.01, 0.02, -0.06)
+    function hexahedral_model(forest)
+      model = discrete_model(forest)
+      dΩ = Measure(Triangulation(model), 3)
+      phys, kin = NeoHookean3D(λ=3.0, μ=1.0), Kinematics(Mechano, Solid)
+      bc = BoundaryConditions(BoundaryCondition("boundary", x -> G ⋅ x, ramp()))
+      V = TestFESpace(model, ReferenceFE(lagrangian, VectorValue{3,Float64}, 1), bc, conformity=:H1)
+      U, Un = TrialFESpace(V, bc, 0.0), TrialFESpace(V, bc, 0.0)
+      uh, unh = FEFunction(U, zero_free_values(U)), FEFunction(Un, zero_free_values(Un))
+      ψ = CellState(0.0, dΩ)
+      state_updater(uh, unh) = update_state!((h, g) -> (true, max(h, norm(g))), ψ, ∇(uh))
+      res(Λ) = (u, v) -> residual(phys, kin, u, v, dΩ)
+      jac(Λ) = (u, du, v) -> jacobian(phys, kin, u, du, v, dΩ)
+      nls = NewtonRaphson(LUSolver(); maxiter=20, rtol=1e-11, atol=1e-11, verbose=0)
+      StaticNonlinearModel(res, jac, U, V, bc; nls, xh=uh, xh⁻=unh, backend=last(ADAPTIVE_TEST_BACKENDS),
+                           state_updater, cell_states=ψ, constraints=hanging_constraints(forest, V))
+    end
+    asked = Float64[]                                 # once at 0.25 (refine) and once at 0.75 (refine and coarsen)
+    function marks(forest, m, Λ)
+      (Λ in asked || Λ ∉ (0.25, 0.75)) && return nothing
+      push!(asked, Λ)
+      cs = adaptive_centres(m)
+      Λ == 0.25 ? (; refine=findall(x -> x[1] < 0.5 && x[2] < 0.5, cs)) :
+                  (; refine=findall(x -> x[1] > 0.5 && x[3] > 0.5, cs), coarsen=findall(x -> x[3] < 0.5, cs))
+    end
+    forest = MeshForest(CartesianDiscreteModel((0, 1, 0, 1, 0, 1), (2, 2, 2)))
+    am = AdaptiveModel(hexahedral_model, forest)
+    _, flag = solve!(am; adaptivity=MeshAdaptivity(marks; stabilize=:none), stepping=(nsteps=4, maxbisec=2),
+                     ProjectDirichlet=true)
+    uh = get_state(am); Ω = get_triangulation(uh)
+    e = uh - CellField(x -> G ⋅ x, Ω)
+    @test flag == 1 && asked == [0.25, 0.75] && any(>(0), cell_level(forest))
+    @test sqrt(sum(∫(e ⋅ e)Measure(Ω, 4))) < 1e-10
+    @test all(v -> isapprox(v, norm(G); atol=1e-10), Iterators.flatten(get_cell_states(am).values))
+  end
+
   # Newton iterations of every attempt, from the solver's counter before each attempt
   attempt_iterations(nls) = (its = Int[]; ((Λ, ΔΛ) -> push!(its, nls.log.niters), its))
 

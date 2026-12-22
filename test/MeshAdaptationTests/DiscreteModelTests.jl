@@ -73,3 +73,17 @@ end
     @test get_face_labeling(discrete_model(f)).d_to_dface_to_entity == base_entities
   end
 end
+
+@testset "discrete_model HEX: vertices, edges and faces inherit the labels" begin
+  f = MeshForest(rotated_cube(2))
+  for step in 1:3
+    adapt_mesh!(f; refine=cells_close(discrete_model(f), Point(0.0, 0.3, 0.6), 0.6 * 0.5^step))
+  end
+  model = discrete_model(f)
+  X, labels, topology = Gridap.Geometry.get_node_coordinates(model), get_face_labeling(model), get_grid_topology(model)
+  for d in 0:2
+    on(test) = [test(X[v]) for v in get_faces(topology, d, 0)]
+    @test get_face_mask(labels, "side", d) == on(xs -> all(x -> x[1] == 0, xs))
+    @test get_face_mask(labels, "boundary", d) == on(xs -> any(k -> any(b -> all(x -> x[k] == b, xs), (0, 1)), 1:3))
+  end
+end

@@ -5,6 +5,8 @@ using Test
 
 @testset "MeshAdaptation" begin
 
+  include("HexahedronBases.jl")
+
   @time begin
     include("MeshForestTests.jl")
   end
