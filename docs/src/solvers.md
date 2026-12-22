@@ -391,6 +391,11 @@ when it is loaded, so it cannot be set from inside Julia. It also applies to the
 use (GridapPETSc). Our measurement (Apple M5 Max, Julia 1.13, 4 threads, `backend = :compiled`): a Newton step of a
 P1–P1 aorta flow (16.7k dofs) takes 152 ms instead of 260 with Julia's LU, and 145 ms instead of 243 with MUMPS.
 
+On macOS, start Julia with `MallocLargeCache=0 julia ...` if the memory of a run with `LUSolver` matters. The Newton
+solver frees the old factors at every iteration, but the memory allocator of macOS keeps tens of the freed blocks unless
+this variable (not documented by Apple) is set. Our measurement (macOS 26, Julia 1.13, Q2 hexahedra, 27k dofs, seven
+models solved one after another): a peak of 3.0 GB instead of 18.3, in the same time and with the same result.
+
 With `backend = CompiledBackend(jacobian = :matrixfree)` the nonlinear drivers never assemble the tangent
 for the Krylov solver: HyperFEMKernels applies it matrix-free and `MatrixFreeSolver` (GMRES, FGMRES or CG
 from Krylov.jl) solves the Newton systems on that operator. The preconditioner is a slot;

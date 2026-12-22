@@ -215,7 +215,7 @@ function _build_blocks!(ns::FieldSplitNS)
     if ns.block_ns[i] === nothing
       ns.block_ns[i] = numerical_setup(symbolic_setup(b, M), M)
     else
-      numerical_setup!(ns.block_ns[i], M)
+      update_setup!(ns.block_ns[i], M)
     end
     if ns.ok && !_block_usable(ns.block_ns[i])
       ns.ok = false; ns.failure = i

@@ -3,6 +3,7 @@ using HyperFEM.Backends
 using HyperFEM.Backends: ConstrainedBackend, matrix_free
 using HyperFEM.PhysicalModels
 using HyperFEM.Solvers
+using HyperFEM.Solvers: update_setup!
 
 using Gridap
 using Gridap.Helpers

@@ -532,7 +532,20 @@ linear solvers whose setup depends on the state (preconditioners built from the 
 operators) specialise these two methods for their setup types.
 """
 numerical_setup_state(ss::Algebra.SymbolicSetup, A, x) = numerical_setup(ss, A)
-numerical_setup_state!(ns::Algebra.NumericalSetup, A, x) = numerical_setup!(ns, A)
+numerical_setup_state!(ns::Algebra.NumericalSetup, A, x) = update_setup!(ns, A)
+
+"""
+    update_setup!(ns, A) -> ns
+
+`numerical_setup!(ns, A)`; the factors of the sparse `LUSolver` are freed first. Otherwise they wait until the garbage
+collector finalizes the small object that owns them, with the factors of several past iterations alive at once.
+"""
+update_setup!(ns::Algebra.NumericalSetup, A) = numerical_setup!(ns, A)
+# SparseArrays does this itself from Julia 1.14
+function update_setup!(ns::Algebra.LUNumericalSetup{<:SparseArrays.UMFPACK.UmfpackLU}, A)
+  finalize(ns.factors.numeric)
+  numerical_setup!(ns, A)
+end
 
 """
     linear_converged(ns) -> Bool
