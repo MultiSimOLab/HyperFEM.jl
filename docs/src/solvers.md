@@ -122,11 +122,11 @@ x, flag = solve!(m; stepping = (nsteps = 10, maxbisec = 5))
   order, and the refined ones are not (`BoundsError`). For Nédélec of order 1 or more on tetrahedra use `trimmed_pλ`,
   which in Gridap loses accuracy with non-zero Dirichlet values. They have no constraints for hanging faces, so refine
   all the cells the same number of times: with hanging faces `hanging_constraints(forest, V)` gives an error, but
-  **without that call the result is wrong and nothing warns**. An adaptive run stops at the first mesh change (these
+  **without that call the result is wrong and only an `AdaptiveModel` warns**. An adaptive run stops at the first mesh change (these
   fields cannot be transferred).
 - A `StaticLinearModel` with constraints solves its own linear forms (`solve!(m)`); `solve!(m, b)` and the functors
   (solve with the matrix, L2 projection) are not available yet, nor is `HarmonicModel`; the transfer between the
-  meshes of an adaptation is below. A `StaggeredModel` of constrained static models is not tested.
+  meshes of an adaptation is below.
 - `TransientModel(...; constraints)`: the state, the velocity and the acceleration stay conforming; the mass and
   damping matrices have empty slave rows, and the lumped mass of an explicit scheme is that of the conforming
   space (order 1). The skeleton check looks at the forms of the first stage at t = 0 and at the mass and damping.
@@ -243,6 +243,9 @@ Rules of the function and of the run:
   boundary of the base mesh (new vertices are midpoints).
 - Adaptive runs are available for `StaticNonlinearModel`, `StaggeredModel` and `TransientModel`; without
   `adaptivity`, `solve!(m)` is the solve of the current model.
+- A continuous field without `constraints` on a mesh with hanging nodes gives a wrong result there: the adaptive model
+  warns once, with the list of fields. It checks the fields built on all the cells of the mesh. The models used
+  without an `AdaptiveModel` do not know the forest and cannot warn.
 
 ### Staggered models
 

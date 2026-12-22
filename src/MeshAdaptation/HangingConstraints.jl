@@ -92,7 +92,9 @@ end
 
 # The cells of the triangulation are the cells of the model, in the same order.
 function covers_model(triangulation, model)
-  cells = get_glue(triangulation, Val(num_cell_dims(model))).tface_to_mface
+  glue = get_glue(triangulation, Val(num_cell_dims(model)))
+  glue === nothing && return false                              # a triangulation of faces
+  cells = glue.tface_to_mface
   length(cells) == num_cells(model) && cells == 1:length(cells)
 end
 

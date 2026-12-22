@@ -26,7 +26,8 @@ end
 const ADAPTIVE_G = TensorValue(0.10, -0.04, 0.05, 0.08)
 adaptive_uex(x) = ADAPTIVE_G ⋅ x
 function adaptive_model(forest; backend, patch, order=2,
-                        nls=NewtonRaphson(LUSolver(); maxiter=20, rtol=1e-11, atol=1e-11, verbose=0))
+                        nls=NewtonRaphson(LUSolver(); maxiter=20, rtol=1e-11, atol=1e-11, verbose=0),
+                        constrained=true)
   phys = NonlinearMooneyRivlin2D(λ=2.0, μ1=1.0, μ2=1.0, α1=1.0, α2=1.0)
   kin = Kinematics(Mechano, Solid)
   model = discrete_model(forest)
@@ -41,7 +42,7 @@ function adaptive_model(forest; backend, patch, order=2,
   res(Λ) = (u, v) -> residual(phys, kin, u, v, dΩ)
   jac(Λ) = (u, du, v) -> jacobian(phys, kin, u, du, v, dΩ)
   StaticNonlinearModel(res, jac, U, V, bc; nls, xh=uh, xh⁻=unh, backend, state_updater, cell_states=ψ,
-                       constraints=hanging_constraints(forest, V))
+                       constraints=constrained ? hanging_constraints(forest, V) : nothing)
 end
 
 
@@ -215,6 +216,26 @@ struct AdaptiveStop <: Exception end
     @test flag == 1 && asked == [0.25, 0.75] && any(>(0), cell_level(forest))
     @test sqrt(sum(∫(e ⋅ e)Measure(Ω, 4))) < 1e-10
     @test all(v -> isapprox(v, norm(G); atol=1e-10), Iterators.flatten(get_cell_states(am).values))
+  end
+
+  @testset "a field without constraints on hanging nodes: a warning" begin
+    model(constrained) = f -> adaptive_model(f; backend=:lazy, patch=true, constrained)
+    hanging = adaptive_hanging(adaptive_forest())
+    @test_logs AdaptiveModel(model(false), adaptive_forest())                          # no hanging nodes
+    @test_logs AdaptiveModel(model(true), hanging)
+    for _ in 1:2                                                                       # once per adaptive model
+      @test_logs (:warn, r"no constraints: field 1\.") AdaptiveModel(model(false), hanging)
+    end
+    # Spaces that need no warning, or that cannot be checked, never stop the model
+    Ω = Triangulation(discrete_model(hanging))
+    faces = Triangulation(ReferenceFE{1}, discrete_model(hanging))
+    P1 = ReferenceFE(lagrangian, Float64, 1)
+    V = TestFESpace(Ω, P1)
+    c = hanging_constraints(hanging, V)
+    needs(W) = HyperFEM.ComputationalModels._needs_constraints(hanging, W)
+    @test needs(V)
+    @test !needs(TestFESpace(Ω, P1; conformity=:L2)) && !needs(TestFESpace(faces, P1)) &&
+          !needs(FESpaceWithLinearConstraints(c.slaves, c.masters, c.weights, V))
   end
 
   # Newton iterations of every attempt, from the solver's counter before each attempt

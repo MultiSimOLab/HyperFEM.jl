@@ -2,7 +2,8 @@
 #    					 Models on a mesh that changes during the run
 #*******************************************************************************
 
-using HyperFEM.MeshAdaptation: MeshForest, adapt_mesh!, is_active_model
+using HyperFEM.MeshAdaptation: MeshForest, adapt_mesh!, is_active_model, covers_model, hanging_constraints,
+    has_hanging_faces
 using HyperFEM.Solvers: InjectivityLS
 
 """
@@ -22,9 +23,14 @@ mutable struct AdaptiveModel{S,M} <: ComputationalModel
     setup::S
     mesh::M
     model::ComputationalModel
+    warned::Bool                    # fields without constraints: warned already
 end
 
-AdaptiveModel(setup, mesh) = AdaptiveModel(setup, mesh, _recipe_model(setup(mesh)))
+function AdaptiveModel(setup, mesh)
+    a = AdaptiveModel(setup, mesh, _recipe_model(setup(mesh)), false)
+    _check_constraints!(a)
+    a
+end
 
 _recipe_model(m::AdaptiveModel) = throw(ArgumentError(
     "HyperFEM: the function of an AdaptiveModel must return the model on the mesh, not another AdaptiveModel"))
@@ -117,6 +123,42 @@ function _check_adaptive_post(a::AdaptiveModel, post)
     get(post.output.options, :format, :vtu) === :vtkhdf && throw(ArgumentError("HyperFEM: a VTKHDF file holds one " *
         "mesh: use the VTU format (the default) in an adaptive run"))
     nothing
+end
+
+# Without its constraints a continuous field is not conforming on hanging faces, and nothing else notices: a warning,
+# once per adaptive model.
+function _check_constraints!(a::AdaptiveModel)
+    (!a.warned && a.mesh isa MeshForest && has_hanging_faces(a.mesh)) || return
+    fields = _unconstrained_fields(a.mesh, a.model)
+    isempty(fields) && return
+    a.warned = true
+    @warn "HyperFEM: the mesh has hanging nodes and these fields have no constraints: $(join(fields, "; ")). They are " *
+          "not conforming and the result is wrong there. Give the model `constraints = hanging_constraints(mesh, V)`."
+    nothing
+end
+
+function _unconstrained_fields(mesh, m::Union{StaticNonlinearModel,StaticLinearModel,TransientModel})
+    backend = m.caches.backend
+    given = backend isa ConstrainedBackend ? _constraint_list(backend.constraints) : ()
+    ["field $f" for (f, V) in enumerate(field_spaces(m.spaces[2]))
+     if (f > length(given) || _is_empty_constraint(given[f])) && _needs_constraints(mesh, V)]
+end
+_unconstrained_fields(mesh, m::StaggeredModel) =
+    ["model $i, $f" for (i, mi) in enumerate(m.compmodels) for f in _unconstrained_fields(mesh, mi)]
+_unconstrained_fields(mesh, m) = String[]
+
+# Only plain spaces on all the cells of the mesh: the others have their own constraints or cannot be checked
+function _needs_constraints(mesh, V)
+    V isa UnconstrainedFESpace || return false
+    triangulation = get_triangulation(V)
+    model = get_background_model(triangulation)
+    covers_model(triangulation, model) && is_active_model(mesh, model) || return false
+    try
+        !isempty(hanging_constraints(mesh, V))
+    catch e                       # constraints that are needed and cannot be built: the call of the user says why
+        e isa ArgumentError || rethrow()
+        true
+    end
 end
 
 function _check_cell_states(m::Union{StaticNonlinearModel,StaggeredModel})
@@ -239,6 +281,7 @@ function _change_mesh!(a::AdaptiveModel, old::ComputationalModel, change, guess,
     run.warm = guess !== nothing && _warm_start!(new, T, guess, st, load)
     _close_writers(post; quiet=false)          # writers are bound to a triangulation: reopened on the new mesh
     a.model = new
+    _check_constraints!(a)
     run.in_step += 1
     run.total += 1
     run.recheck = ad.stabilize === :none
