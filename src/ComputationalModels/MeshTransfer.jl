@@ -10,8 +10,8 @@
 using HyperFEM.MeshAdaptation: MeshChange, reference_map, num_old_cells
 import HyperFEM.MeshAdaptation as MA
 
-_inside(p, ξ; tol=1e-12) = p == TRI ? (ξ[1] >= -tol && ξ[2] >= -tol && ξ[1] + ξ[2] <= 1 + tol) :
-  all(k -> -tol <= ξ[k] <= 1 + tol, eachindex(ξ))
+_inside(p, ξ; tol=1e-12) = all(>=(-tol), Tuple(ξ)) &&
+  (Gridap.ReferenceFEs.is_simplex(p) ? sum(Tuple(ξ)) : maximum(Tuple(ξ))) <= 1 + tol
 
 _is_discontinuous(V) = MA.is_discontinuous(V, Gridap.Arrays.testitem(Gridap.CellData.get_data(get_fe_dof_basis(V))))
 

@@ -8,7 +8,10 @@ struct TreeNodes{NV}
   vertices::Vector{NTuple{NV,Int32}} # tree vertices, in Gridap's local order
   free_families::Vector{Int32}       # freed blocks of siblings, reused by later splits
   num_roots::Int                     # the roots are nodes 1:num_roots, in the order of the base mesh
+  root_variant::Vector{Int8}         # variant of `child_points` that splits each root
 end
+
+split_variant(nodes::TreeNodes, node) = node <= nodes.num_roots ? nodes.root_variant[node] : Int8(1)
 
 struct TreeVertices{P,K}
   coordinates::Vector{P}
@@ -58,10 +61,10 @@ BaseLabels(shape::CellShape, ncells) =
 """
     MeshForest(model::DiscreteModel; rule = RedRefinement())
 
-Refinement forest over a base mesh of triangles, quadrilaterals or hexahedra (one cell type, first-order geometry, no
-periodic faces). Each base cell is the root of a tree; the active mesh is the set of leaves, numbered depth-first by
-root, and keeps the labels of the base mesh. Change it with [`adapt_mesh!`](@ref); [`discrete_model`](@ref) gives its
-Gridap model and [`cell_level`](@ref) the level of each active cell.
+Refinement forest over a base mesh of triangles, quadrilaterals, tetrahedra or hexahedra (one cell type, first-order
+geometry, no periodic faces). Each base cell is the root of a tree; the active mesh is the set of leaves, numbered
+depth-first by root, and keeps the labels of the base mesh. Change it with [`adapt_mesh!`](@ref);
+[`discrete_model`](@ref) gives its Gridap model and [`cell_level`](@ref) the level of each active cell.
 """
 struct MeshForest{R<:ForestRule,S<:CellShape,NV,P,K}
   rule::R
@@ -76,8 +79,9 @@ function MeshForest(rule::ForestRule, shape::CellShape, coordinates::AbstractVec
                     cell_vertices::AbstractVector{NTuple{NV,Int32}},
                     labels::BaseLabels=BaseLabels(shape, length(cell_vertices))) where {P,NV}
   ncells, nvertices = length(cell_vertices), length(coordinates)
+  root_variant = [choose_variant(rule, shape, map(v -> coordinates[v], corners)) for corners in cell_vertices]
   nodes = TreeNodes{NV}(zeros(Int32, ncells), zeros(Int32, ncells), zeros(Int8, ncells), collect(cell_vertices),
-                        Int32[], ncells)
+                        Int32[], ncells, root_variant)
   K = point_key_type(rule, shape)
   vertices = TreeVertices{P,K}(collect(coordinates), zeros(Int32, nvertices), Dict{K,Int32}(), Int32[], nvertices)
   forest = MeshForest(rule, shape, nodes, vertices, ActiveMesh(Int32[], Int32[], Int8[], Int32[]), labels)

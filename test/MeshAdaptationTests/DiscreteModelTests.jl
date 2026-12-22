@@ -74,8 +74,9 @@ end
   end
 end
 
-@testset "discrete_model HEX: vertices, edges and faces inherit the labels" begin
-  f = MeshForest(rotated_cube(2))
+@testset "discrete_model 3D: vertices, edges and faces inherit the labels" for base in (rotated_cube(2),
+                                                                                        shuffled_tetrahedra(2))
+  f = MeshForest(base)
   for step in 1:3
     adapt_mesh!(f; refine=cells_close(discrete_model(f), Point(0.0, 0.3, 0.6), 0.6 * 0.5^step))
   end

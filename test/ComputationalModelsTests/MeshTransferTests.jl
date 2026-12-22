@@ -192,3 +192,25 @@ end
   # back on the same mesh: the same states, also the position of every point and on the subdomain
   @test num2.values == num0.values && pos2.values == pos0.values && num2l.values == numl.values
 end
+
+# Refining and coarsening base tetrahedra (their three diagonals): every old cell holds its number, and the points of
+# the new cells are placed in the old ones by their coordinates.
+@testset "QuadratureTransfer: refined and coarsened tetrahedra" begin
+  function contains(x, p)
+    t = inv(TensorValue((x[2] - x[1])..., (x[3] - x[1])..., (x[4] - x[1])...)) ⋅ (p - x[1])
+    all(>=(-1e-12), Tuple(t)) && sum(Tuple(t)) <= 1 + 1e-12
+  end
+  forest = MeshForest(simplexify(CartesianDiscreteModel((0, 1, 0, 1, 0, 1), (1, 1, 1))))
+  for marks in ((; refine=:), (; coarsen=:))
+    old_model = discrete_model(forest)
+    old_dΩ = Measure(Triangulation(old_model), 2)
+    old = CellState(0.0, old_dΩ)
+    foreach(c -> old.values[c] .= c, eachindex(old.values))
+    change = adapt_mesh!(forest; marks...)
+    dΩ = Measure(Triangulation(discrete_model(forest)), 4)
+    new = transfer!(CellState(0.0, dΩ), QuadratureTransfer(old_dΩ, dΩ, change), old)
+    X, points = get_cell_coordinates(old_model), get_cell_points(dΩ).cell_phys_point
+    wrong = sum(count(((v, p),) -> !contains(X[Int(v)], p), zip(new.values[c], points[c])) for c in eachindex(points))
+    @test wrong == 0
+  end
+end

@@ -105,9 +105,9 @@ end
 
 # Hanging faces and edges, inside and on the boundary, between cells with different local numberings. Order 3 has
 # several dofs per edge and face, so it needs their relative orientation.
-@testset "hanging_constraints HEX" begin
-  function adapted_cube(; warp=0.0)
-    f = MeshForest(rotated_cube(3; warp))
+@testset "hanging_constraints 3D" begin
+  function adapted_cube(base)
+    f = MeshForest(base)
     for step in 1:2
       adapt_mesh!(f; refine=cells_close(discrete_model(f), Point(0.0, 0.3, 0.3), 0.5^step))
     end
@@ -124,11 +124,13 @@ end
     sqrt(sum(∫(e ⋅ e)dΩ))
   end
   s(x) = 1 + x[1] + 2x[2] - x[3]                       # |∇s|² = 6
-  f = adapted_cube()
-  @test patch_error(f, VectorValue{3,Float64}, 2, x -> VectorValue(s(x)^2, -s(x)^2, x[1] * x[3]),
-                    x -> VectorValue(-12.0, 12.0, 0.0)) < 1e-11
-  @test patch_error(f, Float64, 3, x -> s(x)^3, x -> -36s(x)) < 1e-10
-  @test patch_error(adapted_cube(warp=2.0), Float64, 2, s, x -> 0.0) < 1e-11
+  for base in (rotated_cube(3), shuffled_tetrahedra(2))
+    f = adapted_cube(base)
+    @test patch_error(f, VectorValue{3,Float64}, 2, x -> VectorValue(s(x)^2, -s(x)^2, x[1] * x[3]),
+                      x -> VectorValue(-12.0, 12.0, 0.0)) < 1e-11
+    @test patch_error(f, Float64, 3, x -> s(x)^3, x -> -36s(x)) < 1e-10
+  end
+  @test patch_error(adapted_cube(rotated_cube(3; warp=2.0)), Float64, 2, s, x -> 0.0) < 1e-11
 
   # A Dirichlet tag without the border of its face (tag_25: the inside of x = 0): the hanging nodes on it would depend
   # on the free dofs of the border
