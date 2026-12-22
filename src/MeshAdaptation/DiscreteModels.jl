@@ -42,7 +42,7 @@ function active_connectivity(forest::MeshForest{R,S,NV}) where {R,S,NV}
       first_child = nodes.first_child[node]
       if first_child != 0
         points = (masks..., map(point -> point_mask(masks, point), new_points(rule, shape))...)
-        children = child_points(rule, shape)
+        children = child_points(rule, shape, split_variant(nodes, node))
         for i in nchildren:-1:1
           push!(stack, (Int32(first_child + i - 1), map(k -> points[k], children[i])))
         end

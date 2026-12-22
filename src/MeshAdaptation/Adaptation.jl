@@ -52,7 +52,7 @@ function split_cell!(forest::MeshForest, node)
   end
   points = (corners..., created...)
   first_child = allocate_family!(nodes, num_children(rule, shape))
-  for (i, child_vertices) in enumerate(child_points(rule, shape))
+  for (i, child_vertices) in enumerate(child_points(rule, shape, split_variant(nodes, node)))
     child = first_child + i - 1
     nodes.parent[child], nodes.first_child[child], nodes.level[child] = node, 0, level
     nodes.vertices[child] = map(k -> points[k], child_vertices)

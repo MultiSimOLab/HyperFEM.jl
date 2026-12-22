@@ -44,13 +44,14 @@ function MeshChange(forest::MeshForest, old_cell_of_node::Vector{Int32})
     end
     level_change[cell] <= 1 || error("MeshChange: more than one level in one change is not supported")
     old = old_cell(ancestor)
+    first_map = 2 + nchildren * (split_variant(nodes, ancestor) - 1)   # of the children (1: the identity)
     if old > 0
       push!(data, old)
-      push!(map_of, level_change[cell] == 0 ? 1 : 2 + node - nodes.first_child[ancestor])   # 1 + child index
+      push!(map_of, level_change[cell] == 0 ? 1 : first_map + node - nodes.first_child[ancestor])
     else
       level_change[cell] = Int8(-1)
       append!(data, (old_cell_of_node[child] for child in -old:-old+nchildren-1))
-      append!(map_of, 2:1+nchildren)
+      append!(map_of, first_map:first_map+nchildren-1)
     end
     push!(ptrs, length(data) + 1)
   end

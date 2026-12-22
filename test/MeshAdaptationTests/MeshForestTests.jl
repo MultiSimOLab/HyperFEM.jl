@@ -189,3 +189,37 @@ end
   while !isempty(adapt_mesh!(f; coarsen=:)) end
   @test active_mesh(f) == start && isempty(f.vertices.lookup)
 end
+
+# Tetrahedra: the signs that place a point are exact (determinants of dyadic coordinates).
+@testset "MeshForest TET, every cell with its own local numbering" begin
+  base, centre = shuffled_tetrahedra(2), Point(0.3, 0.3, 0.3)
+  volume((a, b, c, d)) = det(TensorValue((b - a)..., (c - a)..., (d - a)...)) / 6
+  function contains(x, p)                              # p in the closed tetrahedron x
+    v = [volume(ntuple(i -> i == k ? p : x[i], 4)) for k in 1:4]
+    all(>=(0), v) || all(<=(0), v)
+  end
+  squared_edges(x) = sum((x[i] - x[j]) ⋅ (x[i] - x[j]) for i in 1:4 for j in i+1:4)
+  worst_shape(xs) = minimum(x -> 12cbrt(3abs(volume(x)))^2 / squared_edges(x), xs)     # 1 for a regular one
+  function check(f)
+    xs, levels = cell_coordinates(f), cell_level(f)
+    @test sum(x -> abs(volume(x)), xs) ≈ 1.0
+    @test !any(contains(xs[i], p) for i in eachindex(xs) for j in eachindex(xs) if levels[j] >= levels[i] + 2
+               for p in xs[j])
+    # Bey's order and the diagonal of each base cell: here the children are as good as the base, at any level
+    @test worst_shape(xs) ≈ worst_shape(cell_coordinates(MeshForest(base)))
+  end
+  f, g = MeshForest(base), MeshForest(base)
+  start = active_mesh(f)
+  @test start[1] == [Tuple(c) for c in get_cell_node_ids(base)]                        # the numbering of the user
+  for step in 1:4
+    adapt_mesh!(f; refine=cells_near(f, centre, 0.4 * 0.5^step))
+    adapt_mesh!(g; refine=reverse(cells_near(g, centre, 0.4 * 0.5^step)))
+    check(f)
+  end
+  @test maximum(cell_level(f)) >= 3 && active_mesh(f) == active_mesh(g)
+  change = adapt_mesh!(f; refine=cells_near(f, Point(0.9, 0.1, 0.9), 0.25), coarsen=:)
+  @test any(<(0), change.level_change) && any(>(0), change.level_change)
+  check(f)
+  while !isempty(adapt_mesh!(f; coarsen=:)) end
+  @test active_mesh(f) == start && isempty(f.vertices.lookup)
+end

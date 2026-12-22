@@ -65,15 +65,16 @@ solve!(m; stepping=(nsteps=20, maxbisec=4), post)
 
 On a mesh refined with `MeshForest` and `adapt_mesh!` (see `HyperFEM.MeshAdaptation`), the continuous spaces of
 `discrete_model(forest)` are not conforming: the dofs on a hanging edge (or face, in 3D) must be the interpolation of
-the dofs of the coarse one. The base mesh has triangles, quadrilaterals or hexahedra. `hanging_constraints(forest, V)`
-gives these constraints and the keyword `constraints` of `StaticNonlinearModel` and `StaticLinearModel` imposes them.
-The model keeps the full space of Gridap, where the dofs on hanging edges and faces (slaves) are ordinary free dofs,
-and solves the condensed system `Cᵀ A C`, `Cᵀ r` (`C` the matrix of the constraints), assembled into the full-size
-matrix: the rows and columns of the slaves hold only a diagonal (the matrix and vector of the model, `m.caches.K` and
-`m.caches.b`, are this condensed system). The state is filled after every change (`x[s] = Σ w x[m] + Σ w g`, with the
-Dirichlet values `g`), so the energy, the line searches, `post`, `state_updater`, `on_converged` and `get_state`
-always see a conforming function. `xh⁻` is conforming when it has a trial space of its own; on the space of `xh` (the
-default) its slaves follow the Dirichlet values of the previous step while the space already holds the new ones.
+the dofs of the coarse one. The base mesh has triangles, quadrilaterals, tetrahedra or hexahedra.
+`hanging_constraints(forest, V)` gives these constraints and the keyword `constraints` of `StaticNonlinearModel` and
+`StaticLinearModel` imposes them. The model keeps the full space of Gridap, where the dofs on hanging edges and faces
+(slaves) are ordinary free dofs, and solves the condensed system `Cᵀ A C`, `Cᵀ r` (`C` the matrix of the constraints),
+assembled into the full-size matrix: the rows and columns of the slaves hold only a diagonal (the matrix and vector of
+the model, `m.caches.K` and `m.caches.b`, are this condensed system). The state is filled after every change (`x[s] =
+Σ w x[m] + Σ w g`, with the Dirichlet values `g`), so the energy, the line searches, `post`, `state_updater`,
+`on_converged` and `get_state` always see a conforming function. `xh⁻` is conforming when it has a trial space of its
+own; on the space of `xh` (the default) its slaves follow the Dirichlet values of the previous step while the space
+already holds the new ones.
 
 ```julia
 forest = MeshForest(base)                  # tags of `base` first: the refined models inherit them
