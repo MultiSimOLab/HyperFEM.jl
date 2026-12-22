@@ -173,7 +173,7 @@ function Algebra.numerical_setup!(c::LinearSystemCache{NS}) where {NS}
         c.ns = numerical_setup(c.ss, c.K)
         c.stale = false
     elseif c.stale
-        numerical_setup!(c.ns, c.K)
+        update_setup!(c.ns, c.K)
         c.stale = false
     end
     return c.ns::NS
@@ -244,7 +244,7 @@ dirichlet_projection!(bk::AbstractBackend, A, b, res, jac, uh, ∆U, V, assem, p
 # (HyperFEM's `NewtonCache`; Gridap's `NewtonRaphsonCache` has the same fields)
 projection_system(c) = (c.A, c.b, c.dx)
 projection_setup!(c::NewtonCache, x) = numerical_setup!(c, x)
-projection_setup!(c, x) = numerical_setup!(c.ns, c.A)
+projection_setup!(c, x) = update_setup!(c.ns, c.A)
 
 """
     StaticNonlinearModel(res, jac, U, V, dirichlet; nls, xh, xh⁻, neumann=nothing, backend=:lazy,

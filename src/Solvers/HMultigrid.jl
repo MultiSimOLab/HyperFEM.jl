@@ -654,7 +654,7 @@ function _build!(ns::HMultigridNS; all_levels::Bool=true)
     if ns.coarse_ns === nothing
       ns.coarse_ns = numerical_setup(symbolic_setup(s.coarse, ns.Acoarse), ns.Acoarse)
     else
-      numerical_setup!(ns.coarse_ns, ns.Acoarse)
+      update_setup!(ns.coarse_ns, ns.Acoarse)
     end
   else
     ok && (ns.failure = :coarse)
