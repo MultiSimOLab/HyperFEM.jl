@@ -38,10 +38,10 @@ end
     hanging_constraints(forest::MeshForest, V::SingleFieldFESpace) -> DofConstraints
 
 Constraints that make a continuous Lagrangian space `V` of any order, built on all the cells of
-[`discrete_model(forest)`](@ref), conforming: each dof on a hanging face or edge is the interpolation of
-the dofs of the coarse one. Dirichlet dofs are not constrained (Dirichlet wins), and it is an error if one of them
-would depend on a free dof (a Dirichlet tag without the border of its face). Empty, with the
-same type, on a conforming mesh or a discontinuous space.
+[`discrete_model(forest)`](@ref), conforming: each dof on a hanging face or edge is the interpolation of the dofs of
+the coarse one. Dirichlet dofs are not constrained (Dirichlet wins); an error if one of them would depend on a free dof.
+Empty, with the same type, on a conforming mesh or a discontinuous space. Other continuous spaces (Raviart-Thomas,
+Nédélec) are accepted on a mesh without hanging faces only (an error otherwise).
 `FESpaceWithLinearConstraints(c.slaves, c.masters, c.weights, V)` gives the constrained space.
 `hanging_constraints(forest)` is the function `V -> hanging_constraints(forest, V)`, for a space built elsewhere
 (the `constraints` of `L2Projector`, `Transfer`, `Coupling`).
@@ -52,14 +52,16 @@ function hanging_constraints(forest::MeshForest{R,S,NV}, V::SingleFieldFESpace) 
   covers_model(triangulation, model) && is_active_model(forest, model) ||
     throw(ArgumentError("hanging_constraints: V must be built on all the cells of discrete_model(forest)"))
   dof_basis = testitem(get_data(get_fe_dof_basis(V)))
-  dof_basis isa LagrangianDofBasis ||
-    throw(ArgumentError("hanging_constraints: only Lagrangian (nodal) spaces are supported"))
-  polytope = cell_polytope(forest.shape)
   rows = (Int32[], Int32[1], Int32[], Float64[])   # slaves, ptrs, masters, weights
   hanging_faces = NTuple{2,Int32}[]
-  if !is_discontinuous(V, dof_basis)
+  continuous = !is_discontinuous(V, dof_basis)
+  if continuous && !(dof_basis isa LagrangianDofBasis)
+    has_hanging_faces(forest) && throw(ArgumentError("hanging_constraints: the mesh has hanging faces and V is not a " *
+      "Lagrangian space: the constraints of other spaces (Raviart-Thomas, Nédélec) are not available, and V is not " *
+      "conforming without them. Use a mesh without hanging faces (all the cells refined the same number of times)"))
+  elseif continuous
     shapes = testitem(get_data(get_fe_basis(V)))
-    shapes_cache = return_cache(shapes, first(get_vertex_coordinates(polytope)))
+    shapes_cache = return_cache(shapes, first(get_vertex_coordinates(cell_polytope(forest.shape))))
     add_hanging_faces!(rows, hanging_faces, constraint_context(forest, model, V, dof_basis, shapes, shapes_cache))
   end
   check_no_chains(rows[1], rows[3])
@@ -82,6 +84,12 @@ multi-field model.
 hanging_constraints(forest::MeshForest, V::Gridap.MultiField.MultiFieldFESpace) =
   Tuple(hanging_constraints(forest, Vf) for Vf in V.spaces)
 
+# A leaf has a hanging face (or edge) when one of its new points already exists: the cell on the other side is split.
+has_hanging_faces(forest::MeshForest) = any(forest.active.cells) do node
+  corners = forest.nodes.vertices[node]
+  any(point -> haskey(forest.vertices.lookup, point_key(corners, point)), new_points(forest.rule, forest.shape))
+end
+
 # The cells of the triangulation are the cells of the model, in the same order.
 function covers_model(triangulation, model)
   cells = get_glue(triangulation, Val(num_cell_dims(model))).tface_to_mface
@@ -90,7 +98,7 @@ end
 
 # A discontinuous space has every local dof of every cell as a global dof.
 is_discontinuous(V, dof_basis) =
-  num_free_dofs(V) + num_dirichlet_dofs(V) == num_cells(get_triangulation(V)) * length(dof_basis.dof_to_node) &&
+  num_free_dofs(V) + num_dirichlet_dofs(V) == num_cells(get_triangulation(V)) * length(dof_basis) &&
   num_cells(get_triangulation(V)) > 1
 
 # The face of the reference cell that has each node in its interior (the smallest one with every vertex whose

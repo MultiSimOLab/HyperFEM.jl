@@ -140,3 +140,28 @@ end
   @test !isempty(hanging_constraints(f, space("boundary")))
   @test_throws ArgumentError hanging_constraints(f, space("tag_25"))
 end
+
+# Refined simplices are not numbered in increasing order: Gridap ≥ 0.20.11 has elements for them. Without hanging faces
+# the normal (or tangential) component is continuous and there is nothing to constrain; with them, an error.
+if pkgversion(Gridap) >= v"0.20.11"
+  @testset "Raviart-Thomas and Nédélec spaces $name" for (name, base) in (
+      ("TRI", simplexify(CartesianDiscreteModel((0, 1, 0, 1), (2, 2)))), ("TET", shuffled_tetrahedra(1)))
+    space(model, family, order, conformity) =
+      TestFESpace(model, ReferenceFE(family, Float64, order; change_dof=false); conformity)
+    f = MeshForest(base)
+    adapt_mesh!(f; refine=:)
+    model = discrete_model(f)
+    Vdiv, Vcurl = space(model, raviart_thomas, 1, :HDiv), space(model, nedelec, 0, :HCurl)
+    Λ = SkeletonTriangulation(model)
+    dΛ, n = Measure(Λ, 4), get_normal_vector(Λ).⁺
+    function jumps(V)                                                 # normal and tangential, of a function of V
+      vh = FEFunction(V, sin.(1:num_free_dofs(V)))
+      normal, tangential = (d = vh.⁺ - vh.⁻; (d ⋅ n, d - (d ⋅ n) * n))
+      sum(∫(normal * normal)dΛ), sum(∫(tangential ⋅ tangential)dΛ)
+    end
+    @test jumps(Vdiv)[1] < 1e-20 && jumps(Vcurl)[2] < 1e-20
+    @test all(isempty, hanging_constraints(f, MultiFieldFESpace([Vdiv, Vcurl])))
+    adapt_mesh!(f; refine=1)
+    @test_throws ArgumentError hanging_constraints(f, space(discrete_model(f), raviart_thomas, 0, :HDiv))
+  end
+end

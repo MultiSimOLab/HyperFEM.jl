@@ -117,6 +117,13 @@ x, flag = solve!(m; stepping = (nsteps = 10, maxbisec = 5))
                           BoundaryCondition("y0", g; mask = (false, true, false)))
   ```
 
+- Raviart-Thomas and Nédélec spaces: ask Gridap (0.20.11 or later) for the element with `change_dof = false`, as in
+  `ReferenceFE(raviart_thomas, Float64, 0; change_dof = false)`; the default one needs cells numbered in increasing
+  order, and the refined ones are not (`BoundsError`). For Nédélec of order 1 or more on tetrahedra use `trimmed_pλ`,
+  which in Gridap loses accuracy with non-zero Dirichlet values. They have no constraints for hanging faces, so refine
+  all the cells the same number of times: with hanging faces `hanging_constraints(forest, V)` gives an error, but
+  **without that call the result is wrong and nothing warns**. An adaptive run stops at the first mesh change (these
+  fields cannot be transferred).
 - A `StaticLinearModel` with constraints solves its own linear forms (`solve!(m)`); `solve!(m, b)` and the functors
   (solve with the matrix, L2 projection) are not available yet, nor is `HarmonicModel`; the transfer between the
   meshes of an adaptation is below. A `StaggeredModel` of constrained static models is not tested.
