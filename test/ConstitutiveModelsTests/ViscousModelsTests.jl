@@ -333,6 +333,52 @@ end
 
 
 
+"""
+Complex shear modulus `(G', G'')` measured on `model` as in a DMA test: sinusoidal simple shear `amplitude sin(ωt)` integrated
+in time with the stress and the return mapping of the model, and projection of the last period on `sin` and `cos`.
+"""
+function measured_moduli(model, ω; amplitude=1e-4, steps=400, periods=8)
+  Δt = 2π / ω / steps
+  update_time_step!(model, Δt)
+  _, ∂Ψ∂F, _ = model()
+  A = initial_state(model)
+  Fn = I3D
+  Gs = Gl = 0.0
+  for n in 1:periods*steps
+    F = I3D + TensorValue(0.0, 0.0, 0.0, amplitude * sin(ω*n*Δt), 0.0, 0.0, 0.0, 0.0, 0.0)
+    P12 = ∂Ψ∂F(F, Fn, A...)[1, 2]
+    A = return_mapping(model, F, Fn, A...)
+    Fn = F
+    if n > (periods - 1) * steps
+      Gs += 2 / (steps * amplitude) * P12 * sin(ω*n*Δt)
+      Gl += 2 / (steps * amplitude) * P12 * cos(ω*n*Δt)
+    end
+  end
+  Gs, Gl
+end
+
+@testset "Shear, storage and loss moduli" begin
+  # the shear modulus comes from the tangent: exact for models without a parameter μ and for sums of models
+  @test shear_modulus(NeoHookean3D(λ=λ, μ=μ) + VolumetricEnergy(λ=λ)) ≈ μ
+  @test shear_modulus(MooneyRivlin3D(λ=λ, μ1=μ1, μ2=μ2)) ≈ μ1 + μ2
+  @test shear_modulus(IsochoricNeoHookean3D(μ=μ1) + CoerciveVolumetric(κ=λ)) ≈ μ1
+
+  # the closed form against the time integration of the nonlinear models at small amplitude
+  longterm = NeoHookean3D(λ=0.0, μ=μ)
+  polyconvex(μ, τ) = ViscousPolyconvex(μ=μ, τ=τ)
+  incompressible(μ, τ) = ViscousIncompressible(IsochoricNeoHookean3D(μ=μ), τ=τ)
+  @testset "$branch" for branch in (polyconvex, incompressible)
+    model = GeneralizedMaxwell(longterm, branch(μ1, τ1), branch(μ2, τ2))
+    for ω in (0.2 / τ1, 1 / τ1, 1 / τ2, 5 / τ2)
+      # Richardson extrapolation of the first-order error of the time integration
+      Gs, Gl = 2 .* measured_moduli(model, ω; steps=400) .- measured_moduli(model, ω; steps=200)
+      @test storage_modulus(model, ω) ≈ Gs rtol=2e-3
+      @test loss_modulus(model, ω) ≈ Gl rtol=2e-3
+    end
+  end
+end
+
+
 # backends of the state tests, as the simulation tests (HYPERFEM_TEST_BACKENDS, default "lazy,compiled")
 const STATE_TEST_BACKENDS = Tuple(Symbol.(strip.(split(get(ENV, "HYPERFEM_TEST_BACKENDS", "lazy,compiled"), ","))))
 :compiled in STATE_TEST_BACKENDS && @eval using HyperFEMKernels

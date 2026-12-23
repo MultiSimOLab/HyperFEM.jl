@@ -28,6 +28,21 @@ function tangent(obj::Volumetric)
   ∂∂Ψ(I3D)[1]
 end
 
+"""
+    shear_modulus(model)
+
+Shear modulus at the reference configuration. For an elastic model it is the component `∂²Ψ/∂F₁₂²` of the tangent
+at `F = I`, i.e. the initial slope of the simple shear response, whatever the parameters of the model are (it holds
+for sums of models such as `EightChain(…) + VolumetricEnergy(…)`). For a viscous branch it is the instantaneous
+modulus of the branch. Isotropic 3D models only.
+"""
+function shear_modulus(obj::IsoElastic)
+  _, _, ∂∂Ψ = obj()
+  _shear_component(∂∂Ψ(I3D))
+end
+
+_shear_component(H::FourthOrderTensorValue{3}) = H[1, 2, 1, 2]
+
 function (obj::VolumetricEnergy)()
   λ = obj.λ
   J, H = det, cof

@@ -88,6 +88,9 @@ export FlexoElectro
 export EnergyInterpolationScheme
 export SecondPiola
 export Dissipation
+export shear_modulus
+export storage_modulus
+export loss_modulus
 
 export CellState      # reexport from Gridap
 export update_state!  # reexport form Gridap
