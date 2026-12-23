@@ -10,8 +10,9 @@ using HyperFEM.Backends: CompiledBackend, ConstrainedBackend
 using HyperFEM.PhysicalModels: PhysicalModel, initial_state, build_state
 using HyperFEM.ComputationalModels: load_form
 import HyperFEMKernels
-using HyperFEMKernels: KernelOperator, update, KernelState, MatrixFreeJacobian, MatrixFreeSolver, sparsity_pattern
+using HyperFEMKernels: KernelOperator, update, KernelState, MatrixFreeSolver
 using HyperFEMKernels: KernelFunctional, AffineKernelOperator
+using HyperFEMKernels: AbstractKernelOperator, AbstractAffineKernelOperator
 using HyperFEMKernels: allocate_matrix_and_vector, assemble_matrix_and_vector!, assemble_matrix!, assemble_vector!
 using Gridap.FESpaces: FEFunction
 using Gridap: ∫, ∇
@@ -31,12 +32,12 @@ _jacobian(b::ConstrainedBackend) = b.backend.jacobian
 HyperFEM.Solvers.fill_increment!(op::KernelOperator, dx) = HyperFEMKernels.fill_slaves!(dx, op; homogeneous=true)
 
 function HyperFEM.ComputationalModels.build_operator(b::Compiled, res, jac, U, V, assem, previous)
-    previous isa KernelOperator ? update(previous, res, jac) :
+    previous isa AbstractKernelOperator ? update(previous, res, jac) :
         KernelOperator(res, jac, U, V; jacobian=_jacobian(b), _options(b)...)
 end
 
 function HyperFEM.ComputationalModels.build_residual_operator(b::Compiled, res, jac, U, V, assem, previous)
-    previous isa KernelOperator ? HyperFEMKernels.update_residual(previous, res) :
+    previous isa AbstractKernelOperator ? HyperFEMKernels.update_residual(previous, res) :
         HyperFEM.ComputationalModels.build_operator(b, res, jac, U, V, assem, previous)
 end
 
@@ -50,7 +51,7 @@ end
 function HyperFEM.ComputationalModels.dirichlet_projection!(bk::Compiled, A, b, res, jac, uh, ∆U, V, assem, previous)
     r(du, v) = jac(uh, du, v) + res(uh, v)
     j(du, ddu, v) = jac(uh, ddu, v)
-    op = previous isa KernelOperator ? update(previous, r, j) :
+    op = previous isa AbstractKernelOperator ? update(previous, r, j) :
         KernelOperator(r, j, ∆U, V; jacobian=_jacobian(bk), _options(bk)...)
     _check_pattern(A, op, previous)
     x0 = zero_initial_guess(op)
@@ -68,14 +69,12 @@ end
 
 # `K` was allocated from the pattern of a previous operator (or of the model's operator, for the Dirichlet
 # projection): `update` keeps it unless fallback terms (assembled by Gridap) changed the pattern, which the
-# setup of the model could not follow.
+# setup of the model could not follow. `matches_pattern` compares the structure (a matrix-free Jacobian always matches:
+# it is prepared, not assembled).
 function _check_pattern(K, op, previous)
-    HyperFEMKernels.same_pattern(op, previous) && return
-    A0 = sparsity_pattern(op)
-    (size(K) == size(A0) && K.colptr == A0.colptr && K.rowval == A0.rowval) ||
+    HyperFEMKernels.same_pattern(op, previous) || HyperFEMKernels.matches_pattern(K, op) ||
         error("HyperFEM: the sparsity pattern of the kernel operator does not match the matrix it assembles into")
 end
-_check_pattern(::MatrixFreeJacobian, ::KernelOperator, previous) = nothing   # the operator is prepared, not assembled
 
 # K and, with a linear form (even one returning zero: b = -K_fD u_D), b; without one `b` is not touched
 _assemble!(K, b, op, ::Nothing) = assemble_matrix!(K, op)
@@ -96,7 +95,7 @@ function HyperFEM.ComputationalModels.allocate_linear_system(bk::Compiled, bf, l
 end
 
 function HyperFEM.ComputationalModels.linear_system!(bk::Compiled, K, b, bf, lf, U, V, assem, previous)
-    op = previous isa AffineKernelOperator ? update(previous, bf, load_form(lf, V)) :
+    op = previous isa AbstractAffineKernelOperator ? update(previous, bf, load_form(lf, V)) :
         AffineKernelOperator(bf, load_form(lf, V), U, V; _options(bk)...)
     _check_pattern(K, op, previous)
     _assemble!(K, b, op, lf)
@@ -112,7 +111,7 @@ function HyperFEM.ComputationalModels.projection_rhs!(bk::CompiledBackend, b, lf
 end
 
 function HyperFEM.ComputationalModels.load_vector!(::Compiled, b, lf, U, V, assem, previous)
-    previous isa AffineKernelOperator ||
+    previous isa AbstractAffineKernelOperator ||
         throw(ArgumentError("HyperFEM: load_vector! with the compiled backend needs the operator of linear_system"))
     op = update(previous, load_form(lf, V))
     assemble_vector!(b, op)
