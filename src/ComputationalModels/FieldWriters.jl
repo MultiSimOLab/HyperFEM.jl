@@ -107,11 +107,11 @@ abstract type FieldNode{T} end
 
 Base.eltype(::FieldNode{T}) where {T} = T
 
-struct _Leaf{F,T} <: FieldNode{T}  # values gathered from the dof vectors of an FE function
+struct _Leaf{F,T,S} <: FieldNode{T}  # values gathered from the dof vectors of an FE function
   f::F
   ids::Matrix{Int32}               # ncomp × n; >0 free dof, <0 Dirichlet dof, 0 outside the triangulation of the field
   loc::Symbol                      # :point or :cell
-  buf::Matrix{Float64}
+  buf::Matrix{S}                   # Float64, or ComplexF64 for a complex-valued space
 end
 
 struct _ConstNode{T} <: FieldNode{T}   # a constant in an operation (`1 - ρ`, `2ρ`)
@@ -269,7 +269,9 @@ function plan_field(w, f::Gridap.FESpaces.SingleFieldFEFunction, allow_outside=f
   key = (objectid(V), allow_outside)
   haskey(cache, key) || length(cache) < _MAX_SPACES || empty!(cache)   # a new space at every step: no growth
   ids, loc, T = get!(() -> _dof_ids(w, V, allow_outside), cache, key)
-  _Leaf{typeof(f),T}(f, ids, loc, zeros(size(ids)))
+  S = eltype(get_free_dof_values(f)) <: Complex ? ComplexF64 : Float64
+  S === Float64 || (T = T <: MultiValue ? Gridap.TensorValues.change_eltype(T, S) : S)
+  _Leaf{typeof(f),T,S}(f, ids, loc, zeros(S, size(ids)))
 end
 
 function plan_field(w, f::Gridap.CellData.OperationCellField, allow_outside=false)
@@ -313,7 +315,7 @@ end
 function _gather!(buf, ids, free, dir)
   @inbounds for i in eachindex(ids)
     d = ids[i]
-    buf[i] = d > 0 ? free[d] : d < 0 ? dir[-d] : 0.0
+    buf[i] = d > 0 ? free[d] : d < 0 ? dir[-d] : zero(eltype(buf))
   end
 end
 
@@ -512,6 +514,8 @@ function write_fields(w::FieldWriter{R}, t::Real, fields::Pair...; index::Intege
   for (i, (name, f)) in enumerate(zip(names, (p.second for p in fields)))
     node = _node!(w, name, f)
     v = node_values!(node)
+    eltype(eltype(v)) <: Complex && throw(ArgumentError("write_fields: field \"$name\" has complex values " *
+      "($(eltype(v))); write its parts with complex_fields(\"$name\", f)"))
     sz = (_ncomp_out(eltype(v)), length(v))
     length(arrays) < i && push!(arrays, Matrix{R}(undef, sz))
     size(arrays[i]) == sz || (arrays[i] = Matrix{R}(undef, sz))
@@ -578,3 +582,44 @@ function _write(s::_VTUSink, mesh::WriterMesh, job::_Job)
   s.collection === nothing || (s.collection[job.time] = only(files))
   nothing
 end
+
+# ---------------------------------------------------------------------------------------------------------------
+# Complex-valued fields
+
+"""
+    complex_fields(name, f) -> Tuple{Vararg{Pair}}
+
+Parts of a complex-valued field `f` (a `CellField`: an FE function or an operation on them) to write with
+[`write_fields`](@ref): `name_re`, `name_im` and `name_abs` (the modulus; for vectors and tensors the norm
+`√(f ⊙ conj(f))`) and, for scalars, `name_phase` (radians).
+Written as `write_fields(w, ω, complex_fields("p", ph)...)`.
+"""
+function complex_fields(name, f::CellField)
+  n = String(name)
+  parts = (n * "_re" => real ∘ f, n * "_im" => imag ∘ f, n * "_abs" => _modulus ∘ f)
+  _value_type(f) <: MultiValue ? parts : (parts..., n * "_phase" => angle ∘ f)
+end
+complex_fields(name, f) = throw(ArgumentError("complex_fields: \"$name\" must be a CellField (an FE function or " *
+                                              "an operation on FE functions), got $(typeof(f))"))
+
+"""
+    level_db(f, reference) -> CellField
+
+Level in decibels of the field `f` of peak amplitudes (complex or real) relative to the root-mean-square value
+`reference`: `20 log10(|f| / (√2 reference))`; the sound pressure level with `reference = 20e-6` Pa in air or
+`1e-6` Pa in water. Where `f` vanishes (homogeneous Dirichlet values) the level is `-Inf`.
+"""
+function level_db(f::CellField, reference::Real)
+  reference > 0 || throw(ArgumentError("level_db: the reference must be positive, got $reference"))
+  _LevelDB(Float64(reference)) ∘ f
+end
+
+struct _LevelDB <: Function
+  reference::Float64
+end
+(l::_LevelDB)(v) = 20 * log10(_modulus(v) / (sqrt(2) * l.reference))
+
+_modulus(v::Number) = abs(v)
+_modulus(v::MultiValue) = sqrt(real(inner(v, conj(v))))
+
+_value_type(f::CellField) = eltype(Gridap.Arrays.testitem(f(get_cell_points(get_triangulation(f)))))

@@ -25,11 +25,23 @@ using Test
   end
 
   @time begin
+    include("MeshTransferTests.jl")
+  end
+
+  @time begin
     include("CouplingTransferTests.jl")
   end
 
   @time begin
     include("DriversTests.jl")
+  end
+
+  @time begin
+    include("ConstraintsTests.jl")
+  end
+
+  @time begin
+    include("AdaptiveModelsTests.jl")
   end
 
   @time begin
@@ -66,6 +78,14 @@ using Test
 
   @time begin
     include("TransientGridapTests.jl")
+  end
+
+  @time begin
+    include("TransientConstraintsTests.jl")
+  end
+
+  @time begin
+    include("TransientAdaptiveTests.jl")
   end
 
   @time begin

@@ -1,6 +1,6 @@
 name = "HyperFEM"
 uuid = "ddbf423a-3df4-409e-9685-3dc416cae46c"
-version = "0.4.0"
+version = "0.4.3"
 authors = ["MultiSimOLab"]
 
 [deps]
@@ -40,7 +40,7 @@ Gridap = "0.20.12"
 GridapDistributed = "0.4.12"
 GridapPETSc = "0.5"
 HDF5 = "0.17"
-HyperFEMKernels = "0.2.4"
+HyperFEMKernels = "0.3.3"
 IterativeSolvers = "0.9"
 LinearAlgebra = "1"
 PartitionedArrays = "0.3"

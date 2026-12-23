@@ -3,6 +3,7 @@ module WeakForms
 using Gridap
 using HyperFEM.TensorAlgebra
 using HyperFEM.PhysicalModels
+using HyperFEM.PhysicalModels: micro_divergence
 
 export residual
 export jacobian
@@ -251,92 +252,7 @@ end
 include("ElectroMechanics.jl")
 
 
-# =====================
-# FlexoElectroMechanics
-# =====================
-
-# Stagered strategy
-# -----------------
- 
-
-function residual(physicalmodel::FlexoElectro, ::Type{Mechano},  kine::NTuple{2,KinematicModel}, (u, φ, ϕ₁, ϕ₂, ϕ₃), v, dΩ, X, Λ=1.0)
-  DΨ = physicalmodel()
-  κ = physicalmodel.κ
-  F,_,_ = get_Kinematics(kine[1]; Λ=Λ)
-  E     = get_Kinematics(kine[2]; Λ=Λ)
-  ∂Ψu = DΨ[2]
-  Φ = DΨ[7]
-  ∫((∇(v)' ⊙ (∂Ψu ∘ (F∘(∇(u)',X), E∘(∇(φ)))+κ*(∇(u)'-(Φ(ϕ₁,ϕ₂,ϕ₃))))))dΩ
-end
-
-function residual(physicalmodel::FlexoElectro, ::Type{Electro}, kine::NTuple{2,KinematicModel}, (u, φ), vφ, dΩ, X, Λ=1.0)
-  DΨ = physicalmodel()
-  F,_,_ = get_Kinematics(kine[1]; Λ=Λ)
-  E     = get_Kinematics(kine[2]; Λ=Λ)
-  ∂Ψφ = DΨ[3]
-  -1.0*∫((∇(vφ) ⋅ (∂Ψφ ∘ (F∘(∇(u)',X), E∘(∇(φ))))))dΩ
-end
-
-function residual(physicalmodel::FlexoElectro, ::Type{FlexoElectro}, kine::NTuple{2,KinematicModel},(u, ϕ₁, ϕ₂, ϕ₃), (δϕ₁, δϕ₂, δϕ₃), dΩ, X, Λ=1.0)
-  DΨ = physicalmodel()
-  κ = physicalmodel.κ
-  Φ = DΨ[7]
-  ∫((κ⋅(-∇(u)'+(Φ(ϕ₁,ϕ₂,ϕ₃)))) ⊙ (Φ(δϕ₁,δϕ₂,δϕ₃)))dΩ
-end
-
-function jacobian(physicalmodel::FlexoElectro, ::Type{Mechano}, kine::NTuple{2,KinematicModel},(u, φ), du, v, dΩ, X, Λ=1.0)
-  DΨ = physicalmodel()
-  κ = physicalmodel.κ
-  F,_,_ = get_Kinematics(kine[1]; Λ=Λ)
-  E     = get_Kinematics(kine[2]; Λ=Λ)
-  ∂Ψuu = DΨ[4]
-  ∫(∇(v)' ⊙ ((∂Ψuu ∘ (F∘(∇(u)',X), E∘(∇(φ)))) ⋅² (∇(du)')))dΩ+
-  ∫(κ⋅(∇(v)'⊙ ∇(du)'))dΩ
-end
-
-function jacobian(physicalmodel::FlexoElectro, ::Type{Electro}, kine::NTuple{2,KinematicModel},(u, φ), dφ, vφ, dΩ, X, Λ=1.0)
-  DΨ = physicalmodel()
-  F,_,_ = get_Kinematics(kine[1]; Λ=Λ)
-  E     = get_Kinematics(kine[2]; Λ=Λ)
-  ∂Ψφφ = DΨ[6]
-  ∫(∇(vφ)' ⋅ ((∂Ψφφ ∘ (F∘(∇(u)',X), E∘(∇(φ)))) ⋅ ∇(dφ)))dΩ
-end
-
-function jacobian(physicalmodel::FlexoElectro, ::Type{ElectroMechano}, kine::NTuple{2,KinematicModel},(u, φ), (du, dφ), (v, vφ), dΩ, X, Λ=1.0)
-  DΨ = physicalmodel()
-  F,_,_ = get_Kinematics(kine[1]; Λ=Λ)
-  E     = get_Kinematics(kine[2]; Λ=Λ)
-  ∂Ψφu = DΨ[5]
-  -1.0*∫(∇(dφ) ⋅ ((∂Ψφu ∘ (F∘(∇(u)',X), E∘(∇(φ)))) ⋅² (∇(v)')))dΩ -
-  ∫(∇(vφ) ⋅ ((∂Ψφu ∘ (F∘(∇(u)',X), E∘(∇(φ)))) ⋅² (∇(du)')))dΩ 
-end
-
-
-function jacobian(physicalmodel::FlexoElectro, ::Type{FlexoElectro}, kine::NTuple{2,KinematicModel}, (ϕ₁,ϕ₂,ϕ₃), (du, dϕ₁,dϕ₂,dϕ₃), (v, δϕ₁,δϕ₂,δϕ₃), dΩ, X, Λ=1.0)
-  DΨ = physicalmodel()
-  κ = physicalmodel.κ
-  Φ = DΨ[7]
-  ∫((κ⋅(Φ(δϕ₁,δϕ₂,δϕ₃))) ⊙ ((Φ(dϕ₁,dϕ₂,dϕ₃))))dΩ-
-  ∫(∇(v)' ⊙ (κ*(Φ(dϕ₁,dϕ₂,dϕ₃))))dΩ-
-  ∫(∇(du)' ⊙ (κ*(Φ(δϕ₁,δϕ₂,δϕ₃))))dΩ
-end
-
-
-# Monolithic strategy
-# -------------------
-
-function residual(physicalmodel::FlexoElectro, kine::NTuple{2,KinematicModel},(u, φ, ϕ₁, ϕ₂, ϕ₃), (v, vφ, δϕ₁, δϕ₂, δϕ₃), dΩ, X, Λ=1.0)
-  residual(physicalmodel, Mechano, kine,(u, φ, ϕ₁, ϕ₂, ϕ₃), v, dΩ, X, Λ) +
-  residual(physicalmodel, Electro, kine,(u, φ), vφ, dΩ, X, Λ) +
-  residual(physicalmodel, FlexoElectro, kine,(u, ϕ₁, ϕ₂, ϕ₃), (δϕ₁, δϕ₂, δϕ₃), dΩ, X, Λ)
-end
-
-function jacobian(physicalmodel::FlexoElectro, kine::NTuple{2,KinematicModel},(u, φ, ϕ₁,ϕ₂,ϕ₃), (du, dφ, dϕ₁,dϕ₂,dϕ₃), (v, vφ, δϕ₁,δϕ₂,δϕ₃), dΩ, X, Λ=1.0)
-  jacobian(physicalmodel, Mechano, kine,(u, φ), du, v, dΩ, X, Λ) +
-  jacobian(physicalmodel, Electro, kine,(u, φ), dφ, vφ, dΩ, X, Λ) +
-  jacobian(physicalmodel, ElectroMechano, kine,(u, φ), (du, dφ), (v, vφ), dΩ, X, Λ) +
-  jacobian(physicalmodel, FlexoElectro, kine,(ϕ₁,ϕ₂,ϕ₃), (du, dϕ₁,dϕ₂,dϕ₃), (v, δϕ₁,δϕ₂,δϕ₃), dΩ, X, Λ)
-end
+include("FlexoElectroMechanics.jl")
 
 
 function transient_residual(physicalmodel::ThermoElectroMechModel, ::Type{Thermo}, kine::NTuple{3,KinematicModel}, (u, φ, θ), vθ, dΩ, Λ=1.0)

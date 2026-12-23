@@ -13,9 +13,9 @@ After the solve of the field in pass `k` the driver sets `x_k = x_{k-1} + ω r_k
 state of the last accepted step). `NoRelaxation` is the plain staggered iteration (ω = 1, the state is
 not touched); `FixedRelaxation(ω)` a constant factor (written as a `Real` in [`StaggeredStepping`](@ref));
 [`Aitken`](@ref) the dynamic one; [`IQNILS`](@ref) a quasi-Newton update built from the passes of the step
-(not a scalar factor). Only the free values are relaxed. When the model of the field has an
-`injectivity` measure and its Newton uses `InjectivityLS`, ω is cut by the injectivity step of that line
-search along `ω r_k`, so that the relaxed state does not invert elements.
+(not a scalar factor). Only the free values are relaxed; the slaves of hanging nodes are then filled from their
+masters. When the model of the field has an `injectivity` measure and its Newton uses `InjectivityLS`, ω is cut
+by the injectivity step of that line search along `ω r_k`, so that the relaxed state does not invert elements.
 """
 abstract type Relaxation end
 
@@ -336,7 +336,8 @@ the step needed, the coupling errors `errors` per field after the last pass (see
 [`StaggeredStepping`](@ref) for their definition), the relaxation factors `ω` per field of the last
 pass (1 for a field without relaxation) and the time `times` spent in the solves of every field over
 the passes of the step. `nattempts` counts every attempt (accepted or rejected), `nbisect_total` the
-rejected ones, `t_solve` the wall time of the whole solve.
+rejected ones, `t_solve` the wall time of the whole solve. In an adaptive run `nattempts` also counts the
+attempts discarded at a mesh change, and the log goes on over the meshes.
 """
 mutable struct StaggeredLog
     τ::Vector{Float64}
@@ -394,11 +395,11 @@ function staggered_header(v::Int, s::StaggeredStepping)
             1.0 / s.nsteps, s.coupling_tol, s.norm, s.max_substeps); bold=true)
     end
 end
-function staggered_row(v::Int, n::Int, τ, Δτ, nsub::Int, errors, ω, ok::Bool, grown::Bool, t)
+function staggered_row(v::Int, n::Int, τ, Δτ, nsub::Int, errors, ω, ok::Bool, grown::Bool, t, failed::String="→ bisect")
     v >= 1 || return
     @printf("stag %4d  τ = %.4f  Δτ = %.4f  passes = %2d  err = %s", n, τ, Δτ, nsub, _fmt(errors, e -> @sprintf("%.2e", e)))
     any(!=(1.0), ω) && @printf("  ω = %s", _fmt(ω, w -> @sprintf("%.2f", w)))
-    printstyled(ok ? "  ✓" : "  ✗ → bisect"; color=ok ? :green : :yellow)
+    printstyled(ok ? "  ✓" : "  ✗ " * failed; color=ok ? :green : :yellow)
     grown && printstyled("  ↑ Δτ"; color=:cyan)
     @printf("  %.2f s\n", t)
 end
@@ -411,7 +412,7 @@ end
 #----------------------------------- Model -------------------------------------
 
 """
-    StaggeredModel(models, state⁺, state⁻)
+    StaggeredModel(models, state⁺, state⁻; state_updater=nothing, cell_states=nothing)
 
 Staggered (partitioned) solve of the coupled problem formed by `models`, a tuple of computational
 models (typically [`StaticNonlinearModel`](@ref)s), one per field. `state⁺` are the `FEFunction`s of
@@ -425,20 +426,31 @@ one after another, each over its own inner loop with the load of the step (one o
 the free values of the states (`caches.x⁺`, `caches.x⁻`), a copy of the last accepted step
 (`caches.xₙ`, for the rejection of a step), the work vectors of the relaxation and the
 [`StaggeredLog`](@ref) of the last solve (`get_log`).
+
+`state_updater(xh, xh⁻)` updates internal variables once per accepted step with converged inner solves, after
+`post`: `xh` and `xh⁻` are the tuples of the states of the accepted step and of the previous accepted step (Dirichlet
+values included). A step rejected or solved again does not call it, so the forms read the internal variables of the
+last accepted step.
+`cell_states` (a state at quadrature points, or a tuple of them) declares those that an [`AdaptiveModel`](@ref)
+carries to a new mesh (see [`get_cell_states`](@ref)).
 """
-struct StaggeredModel{A,B,C,D,E} <: ComputationalModel
+struct StaggeredModel{A,B,C,D,E,F} <: ComputationalModel
     compmodels::A
     state⁺::B
     state⁻::C
     caches::D
     applicators⁻::E                   # Dirichlet applicators of the spaces of state⁻
     log::StaggeredLog
+    hooks::F                          # state_updater and cell_states of the coupled problem
 
     function StaggeredModel(
         CompModels::Tuple{Vararg{ComputationalModel,N}},
         state⁺::Tuple{Vararg{FEFunction,N}},
-        state⁻::Tuple{Vararg{FEFunction,N}}) where N
+        state⁻::Tuple{Vararg{FEFunction,N}};
+        state_updater=nothing, cell_states=nothing) where N
 
+        any(m -> m isa AdaptiveModel, CompModels) && throw(ArgumentError("HyperFEM: an AdaptiveModel cannot be a " *
+            "model of a StaggeredModel: the adaptive model is always the outermost one"))
         any(_has_physics, CompModels) && throw(ArgumentError("HyperFEM: a model of the StaggeredModel has " *
             "`physics`: its inner load is not the physical time; update the time step with the `presolver` of " *
             "`solve!` (Δt = T Δτ)"))
@@ -452,10 +464,14 @@ struct StaggeredModel{A,B,C,D,E} <: ComputationalModel
         r = map(similar, x⁺)                     # increment of the pass (relaxation)
         r⁻ = map(similar, x⁺)                    # increment of the previous pass (Aitken)
         work = (err=fill(NaN, N), ref=zeros(N), ω=ones(N), t=zeros(N))
-        caches = (; x⁺, x⁻, xₙ, r, r⁻, work)
+        dₙ = map(s -> map(copy, _dirichlet_vectors(get_fe_space(s))), state⁻)   # lagged Dirichlet values: last
+        d⁺ = map(s -> map(copy, _dirichlet_vectors(get_fe_space(s))), state⁻)   # accepted step, and work copy
+        caches = (; x⁺, x⁻, xₙ, r, r⁻, work, dₙ, d⁺)
         apps⁻ = map((s, m) -> dirichlet_applicator(get_fe_space(s), m.dirichlet), state⁻, CompModels)
-        A, B, C, D, E = typeof(CompModels), typeof(state⁺), typeof(state⁻), typeof(caches), typeof(apps⁻)
-        return new{A,B,C,D,E}(CompModels, state⁺, state⁻, caches, apps⁻, StaggeredLog())
+        hooks = (; state_updater, cell_states)
+        A, B, C, D = typeof(CompModels), typeof(state⁺), typeof(state⁻), typeof(caches)
+        E, F = typeof(apps⁻), typeof(hooks)
+        return new{A,B,C,D,E,F}(CompModels, state⁺, state⁻, caches, apps⁻, StaggeredLog(), hooks)
     end
 end
 
@@ -466,6 +482,7 @@ _has_physics(::ComputationalModel) = false
 
 "Log of the last `solve!` of a staggered model (a [`StaggeredLog`](@ref))."
 get_log(m::StaggeredModel) = m.log
+get_cell_states(m::StaggeredModel) = m.hooks.cell_states
 
 _applicator(m::ComputationalModel) = get_applicators(m)[1]
 
@@ -501,11 +518,12 @@ Hooks, all optional (`nothing`: no call):
 - `on_step(τ, Δτ, nsub)`, after every accepted step, with the stage reached, the increment of the next
   step and the passes of the step.
 
-`post` (a [`PostProcessor`](@ref) of `m`) is called after every accepted step, at its stage τ, before `on_step`
-(in the fixed loop also after a step whose inner solve failed, reported by `flagconv`).
-The post-processors and hooks of the inner models run inside every pass, also in the passes of a step that is
-rejected afterwards; output per accepted step belongs in `post`. The `state_updater` (and `on_converged`) of an
-inner model sees the state of the previous pass as `xh⁻`, so it cannot update internal variables per accepted step.
+`post` (a [`PostProcessor`](@ref) of `m`) is called after every accepted step, at its stage τ, then the
+`state_updater` of `m`, then `on_step` (in the fixed loop `post` and `on_step` also after a step whose inner solve
+failed, reported by `flagconv`, but not the `state_updater`). The post-processors and hooks of the inner models run
+inside every pass, also in the passes of a step that is rejected afterwards; output per accepted step belongs in
+`post`. The `state_updater` (and `on_converged`) of an inner model sees the state of the previous pass as `xh⁻`, so
+internal variables are updated per accepted step by the `state_updater` of the staggered model.
 """
 function solve!(m::StaggeredModel;
     stepping=(nsteps=20, nsubsteps=1, maxbisec=15),
@@ -528,8 +546,7 @@ function solve!(m::StaggeredModel;
 
     reset!(post)
     try
-        set_dirichlet0!(m)
-        foreach(copyto!, c.xₙ, c.x⁺)
+        _start_run!(m)
 
         flagconv = 1
         st = StaggeredStep(s)
@@ -555,6 +572,22 @@ function solve!(m::StaggeredModel;
     end
 end
 
+# Start of the loop: the Dirichlet values at load 0 and the state as the last accepted step
+function _start_run!(m::StaggeredModel)
+    set_dirichlet0!(m)
+    foreach(copyto!, m.caches.xₙ, m.caches.x⁺)
+    _keep_lagged_dirichlet!(m.caches.dₙ, m)
+    nothing
+end
+
+# The Dirichlet values of the spaces of the lagged states (one vector per field of a multi-field space)
+_dirichlet_vectors(U::MultiFieldFESpace) = map(get_dirichlet_dof_values, Tuple(U.spaces))
+_dirichlet_vectors(U) = (get_dirichlet_dof_values(U),)
+_keep_lagged_dirichlet!(d, m::StaggeredModel) =
+    foreach((di, s) -> foreach(copyto!, di, _dirichlet_vectors(get_fe_space(s))), d, m.state⁻)
+_put_lagged_dirichlet!(m::StaggeredModel, d) =
+    foreach((di, s) -> foreach(copyto!, _dirichlet_vectors(get_fe_space(s)), di), d, m.state⁻)
+
 # Dirichlet values at the start of the loop (load 0, stage 0), as in earlier versions
 function set_dirichlet0!(m::StaggeredModel)
     foreach(x -> TrialFESpace!(get_trial_space(x), _applicator(x), 0.0), m.compmodels)
@@ -571,9 +604,14 @@ step, or with a coupling tolerance, its acceptance or its rejection (state, lagg
 values back to the last accepted step, increment bisected). Returns whether every inner solve converged
 and (with a tolerance) the coupling converged. `relaxations` is the tuple of `Relaxation`s of
 the fields. See [`solve!`](@ref) for the keywords.
+
+Internal keywords of the adaptive runs: `_accept(τ)` is asked before a converged step is accepted (`false`: the
+attempt is discarded without a bisection, the next one aims at the same stage); `_bisect = false` repeats a failed
+attempt with the same increment instead of bisecting it.
 """
 function step!(m::StaggeredModel, st::StaggeredStep, s::StaggeredStepping, relax::Tuple, states::Tuple=map(relaxation_state, relax, m.caches.x⁺);
-    presolver=nothing, evolτ=identity, kargsolve, on_substep=nothing, on_step=nothing, post=_NO_POST, verbose::Int=0)
+    presolver=nothing, evolτ=identity, kargsolve, on_substep=nothing, on_step=nothing, post=_NO_POST, verbose::Int=0,
+    _accept=nothing, _bisect::Bool=true)
 
     c = m.caches
     w = c.work
@@ -618,8 +656,16 @@ function step!(m::StaggeredModel, st::StaggeredStep, s::StaggeredStepping, relax
     ok = fixed ? inner_ok : (inner_ok && converged)
     t = time() - t_step
 
+    if ok && _accept !== nothing && !_accept(τ⁺raw)
+        # internal (adaptive runs): the converged attempt is discarded, without a bisection
+        staggered_row(verbose, st.nsteps + 1, τ⁺raw, Δτ, nsub, w.err, w.ω, ok, false, t)
+        _back_to_last_step!(m, τ⁻)
+        return false
+    end
     if fixed || ok
-        Δτnext, neasy = fixed ? (Δτ, 0) : counted_growth(s.grow, s.easy, s.neasy, st.neasy, Δτ, s.Δτmax, true, nsub)
+        # (a step repeated from the solution of another mesh, `_bisect = false`, is not counted for the growth)
+        Δτnext, neasy = fixed ? (Δτ, 0) : !_bisect ? (Δτ, st.neasy) :
+                        counted_growth(s.grow, s.easy, s.neasy, st.neasy, Δτ, s.Δτmax, true, nsub)
         st.neasy = neasy
         staggered_row(verbose, st.nsteps + 1, τ⁺raw, Δτ, nsub, w.err, w.ω, ok, Δτnext > Δτ, t)
         record!(log, τ⁺raw, Δτ, nsub, st.nbisect, w.err, w.ω, w.t)
@@ -627,18 +673,23 @@ function step!(m::StaggeredModel, st::StaggeredStep, s::StaggeredStepping, relax
         st.nbisect = 0
         st.τ = fixed ? st.nsteps * Δτ : τ⁺raw
         st.Δτ = Δτnext
-        foreach(copyto!, c.xₙ, c.x⁺)
         foreach(accept_step!, relax, states)
         post(st.τ)
+        # (not after a failed inner solve of the fixed loop: a history would keep an unconverged state)
+        ok ? _update_states!(m.hooks.state_updater, m) : _keep_lagged_dirichlet!(c.dₙ, m)
+        foreach(copyto!, c.xₙ, c.x⁺)
         _call(on_step, st.τ, st.Δτ, nsub)
+    elseif !_bisect
+        # internal (adaptive runs): a failed start from the solution of another mesh, tried again from the last
+        # accepted step with the same increment
+        staggered_row(verbose, st.nsteps + 1, τ⁺raw, Δτ, nsub, w.err, w.ω, false, false, t,
+                      "→ again from the last step")
+        _back_to_last_step!(m, τ⁻)
     else
         staggered_row(verbose, st.nsteps + 1, τ⁺raw, Δτ, nsub, w.err, w.ω, false, false, t)
         @warn (inner_ok ? "Staggered coupling did not converge in $nsub passes at τ = $τ⁺raw" :
                           "An inner solve failed at τ = $τ⁺raw") * ": bisection performed!"
-        # back to the last accepted step: states, lagged states and the Dirichlet values of their spaces
-        foreach(copyto!, c.x⁺, c.xₙ)
-        foreach(copyto!, c.x⁻, c.xₙ)
-        set_dirichlet!(m, τ⁻)
+        _back_to_last_step!(m, τ⁻)
         st.Δτ = Δτ / 2
         st.neasy = 0
         st.nbisect += 1
@@ -646,6 +697,31 @@ function step!(m::StaggeredModel, st::StaggeredStep, s::StaggeredStepping, relax
         log.nbisect_total += 1
     end
     return ok
+end
+
+# Back to the last accepted step: states, lagged states and the Dirichlet values of their spaces at its load τ⁻
+function _back_to_last_step!(m::StaggeredModel, τ⁻)
+    c = m.caches
+    foreach(copyto!, c.x⁺, c.xₙ)
+    foreach(copyto!, c.x⁻, c.xₙ)
+    set_dirichlet!(m, τ⁻)
+    nothing
+end
+
+# The state_updater of the model at an accepted step, before `xₙ` takes the new state: the lagged states hold the
+# previous accepted step during the call (its free values and its Dirichlet values, kept in `dₙ`: a `Coupling` would
+# be evaluated with the new state of the other fields)
+_update_states!(::Nothing, m::StaggeredModel) = nothing
+function _update_states!(f, m::StaggeredModel)
+    c = m.caches
+    _keep_lagged_dirichlet!(c.d⁺, m)
+    foreach(copyto!, c.x⁻, c.xₙ)
+    _put_lagged_dirichlet!(m, c.dₙ)
+    f(m.state⁺, m.state⁻)
+    _put_lagged_dirichlet!(m, c.d⁺)
+    foreach(copyto!, c.x⁻, c.x⁺)
+    _keep_lagged_dirichlet!(c.dₙ, m)
+    nothing
 end
 
 # One pass of a step: the trial spaces at the load τ⁺ (stage 1), the solve of every model in order with
@@ -662,6 +738,7 @@ function pass!(m::StaggeredModel, k::Int, stevol, τ⁺, relax::Tuple, states::T
         flag = solve!(mi; load=stevol, kw...)[2]
         w.t[i] += time() - t0
         w.ω[i] = relax!(rl, st, mi, k, w.ω[i], x⁺, x⁻, r, r⁻)
+        rl isa NoRelaxation || _fill_slaves!(mi, x⁺)      # a relaxed state keeps the hanging-node constraints
         if errnorm === :residual
             R = coupling_residual_norm(mi)
             k == 1 && (w.ref[i] = R)
@@ -675,6 +752,10 @@ function pass!(m::StaggeredModel, k::Int, stevol, τ⁺, relax::Tuple, states::T
     foreach(copyto!, c.x⁻, c.x⁺)
     return flags
 end
+
+# Slaves of a relaxed state from its masters (no-op without constraints): the next models read it during the passes
+_fill_slaves!(m::StaticNonlinearModel, x) = (fill_slaves!(x, m.caches.backend, get_trial_space(m)); nothing)
+_fill_slaves!(m::ComputationalModel, x) = nothing
 
 # Getters
 get_state(m::StaggeredModel) = m.state⁺

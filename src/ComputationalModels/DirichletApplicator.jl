@@ -54,7 +54,7 @@ _num_components(::Type{<:Integer}) = 1
 _num_components(::Type{T}) where {T} = length(T)
 
 "Value of a prescribed constant/VectorValue at component `c`."
-_comp(v::Real, c) = v
+_comp(v::Number, c) = v
 _comp(v::MultiValue, c) = v[c]
 
 _rounded(x, tol) = ntuple(k -> round(x[k] / tol) * tol, length(x))
@@ -80,7 +80,7 @@ function dirichlet_applicator(space::SingleFieldFESpace, bc::BoundaryConditions)
     fk(k) = nc == 1 ? (x -> x[k]) : (x -> VectorValue(ntuple(_ -> x[k], nc)))
     xs = [compute_dirichlet_values_for_tags(space, [fk(k) for _ in 1:ntags]) for k in 1:dim]
     cs = nc == 1 ? ones(Int, length(dv)) :
-         round.(Int, compute_dirichlet_values_for_tags(space, [x -> VectorValue(ntuple(Float64, nc)) for _ in 1:ntags]))
+         round.(Int, real.(compute_dirichlet_values_for_tags(space, [x -> VectorValue(ntuple(Float64, nc)) for _ in 1:ntags])))
     tag_of = get_dirichlet_dof_tag(space)
     tol = 1e-10 * max(maximum(maximum(abs, x; init=0.0) for x in xs), 1.0)
     tags = DirichletTagDofs[]
@@ -91,7 +91,7 @@ function dirichlet_applicator(space::SingleFieldFESpace, bc::BoundaryConditions)
         index = Dict{NTuple{dim,Float64},Int}()
         nodes = Vector{Int}(undef, length(dofs))
         for (j, d) in enumerate(dofs)
-            x = VectorValue(ntuple(k -> xs[k][d], dim))
+            x = VectorValue(ntuple(k -> real(xs[k][d]), dim))   # complex values on a complex-valued space
             key = _rounded(x, tol)
             n = get(index, key, 0)
             n == 0 && (push!(coords, x); n = length(coords); index[key] = n)

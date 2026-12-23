@@ -37,14 +37,21 @@ mutable struct TransientStepOperator{O<:NonlinearOperator,M,D,X<:AbstractVector}
     opbdC::Any
     energy::Any               # functional of the stage (structured: Π + Neumann work at the stage time; general: the user's Φ)
     const w2::X               # scratch of the stage energy
+    divisor::Vector{Float64}  # explicit stage with a lumped mass: the lumped mass, 1 at the slaves (constraints)
+    const slave_pos::Vector{Int}       # constraints: positions of the slave diagonals in the tangent
+    const slave_diag::Vector{Float64}  # and the diagonal the mass had there (zeroed in M, rule 4)
 end
 
 function TransientStepOperator(inner, structured::Bool, M, C, h::StageHistory, x::AbstractVector, dorder::Int)
     z() = (v = similar(x); fill!(v, zero(eltype(x))); v)
     ad = [zeros(length(d)) for d in h.gd]
     TransientStepOperator{typeof(inner),typeof(M),typeof(C),typeof(x)}(inner, structured, M, C, Int[], Int[], z(), z(), z(), false,
-        StageCoefficients(1.0, 0.0, 0.0, 0.0, 1.0), h.b0, h.b1, h.b2, false, dorder, z(), ad, nothing, nothing, nothing, z())
+        StageCoefficients(1.0, 0.0, 0.0, 0.0, 1.0), h.b0, h.b1, h.b2, false, dorder, z(), ad, nothing, nothing, nothing, z(),
+        Float64[], Int[], Float64[])
 end
+
+# the Newton fills the constrained dofs of every increment of the stage unknown
+Solvers.fill_increment!(o::TransientStepOperator, dx) = Solvers.fill_increment!(o.inner, dx)
 
 Algebra.allocate_residual(o::TransientStepOperator, x::AbstractVector) = allocate_residual(o.inner, x)
 Algebra.allocate_jacobian(o::TransientStepOperator, x::AbstractVector) = allocate_jacobian(o.inner, x)
@@ -102,6 +109,12 @@ function Algebra.jacobian!(A, o::TransientStepOperator, y::AbstractVector)
         o.C !== nothing && _add_mapped!(nzA, c.α1, nonzeros(o.C), o.map_C)
     elseif o.dorder == 1
         _add_mapped!(nzA, c.α1, nonzeros(o.M), o.map_M)
+    end
+    # constraints: the slave rows of M are empty (rule 4); the tangent keeps a positive slave diagonal, the one of
+    # the inertia (also in a stage without stiffness)
+    αK = o.dorder == 2 ? c.α2 : c.α1
+    @inbounds for k in eachindex(o.slave_pos)
+        nzA[o.slave_pos[k]] += αK * o.slave_diag[k]
     end
     A
 end
@@ -192,7 +205,8 @@ end
                    mass_lumping=false, tangent_update=:iteration, physics=nothing, state_updater=nothing,
                    history=nothing, xh, vh=nothing, initial_acceleration=:zero, nls, backend=:lazy,
                    neumann=nothing, injectivity=nothing, energy=nothing, tangent_switch=nothing,
-                   kinetic=nothing, stage_energy=nothing, track_energies=false)
+                   kinetic=nothing, stage_energy=nothing, track_energies=false, constraints=nothing,
+                   cell_states=nothing)
 
 Transient driver on the loop of [`step!`](@ref) with the time `scheme` (`QuasiStatic`, `BDF`, `Theta`,
 `GeneralizedAlpha` and its members, `CentralDifference`, `SDIRK`), solved with `TimeStepping` or
@@ -211,7 +225,8 @@ the Dirichlet values are taken.
 `tangent_update`: `:iteration` (Newton with the consistent tangent), `:step` (linear in the stage
 unknown with a tangent that depends on the history — assembled once per attempt and solved once from the
 zero guess, no Newton), `:Δt` (linear with a tangent that depends on Δt only — assembled and factorised
-only when Δt changes). Explicit stages use `:Δt` (the mass alone).
+only when Δt changes). Explicit stages use `:Δt` (the mass alone); with `mass_lumping` and no `damping`
+they divide by the diagonal of the lumped mass instead, without the linear solver of `nls`.
 
 `physics` receives `update_time_step!(physics, Δt)` before every attempt; `state_updater(xh, xh⁻)` is called
 when a step is accepted, with the new state and the state of the previous step, after `post` (the
@@ -226,7 +241,10 @@ structured level, pure mechanics). `injectivity`, `energy` and `tangent_switch` 
 `track_energies = true`, which cost one evaluation of each energy per step) and, on the structured
 level, turned into the incremental functional of the stage whose gradient is the stage residual
 (`stage_energy`) for the Armijo line search and the hybrid tangent; on the general level that
-functional is the user's `stage_energy(ctx) = y -> …` on the stage FE function.
+functional is the user's `stage_energy(ctx) = y -> …` on the stage FE function. `constraints`
+(`hanging_constraints`) keep the state, the velocity and the acceleration conforming on meshes with hanging nodes, as
+in `StaticNonlinearModel` (the explicit scheme with a lumped mass then needs order 1); `cell_states`, the states at
+quadrature points that an [`AdaptiveModel`](@ref) carries to a new mesh.
 """
 struct TransientModel{R,J,S<:TimeScheme,SP,D,N,AP,H<:StageHistory,C,HK,MF,PH,IN,UH} <: ComputationalModel
     res::R
@@ -258,7 +276,7 @@ struct TransientModel{R,J,S<:TimeScheme,SP,D,N,AP,H<:StageHistory,C,HK,MF,PH,IN,
         xh::FEFunction=FEFunction(U, zero_free_values(U)), vh=nothing, initial_acceleration::Symbol=:zero,
         nls::NonlinearSolver=NewtonRaphson(LUSolver(); maxiter=10, rtol=1.e-8, verbose=1),
         backend=:lazy, assem_U=nothing, neumann=nothing, injectivity=nothing, energy=nothing, tangent_switch=nothing,
-        kinetic=nothing, stage_energy=nothing, track_energies::Bool=false)
+        kinetic=nothing, stage_energy=nothing, track_energies::Bool=false, constraints=nothing, cell_states=nothing)
 
         if internal !== nothing
             Base.depwarn("`TransientModel(…; internal)` is deprecated: use `state_updater` for the physics of the " *
@@ -299,17 +317,31 @@ struct TransientModel{R,J,S<:TimeScheme,SP,D,N,AP,H<:StageHistory,C,HK,MF,PH,IN,
                 _dcopy!(hist.ẋdn, _dirichlet_values(get_fe_space(vh)))
             end
         end
-        bk = as_backend(backend)
+        bk = constrained(as_backend(backend), constraints, U, V)
+        check_constrained_solver(bk, nls)
+        structured && matrix_free(bk) && throw(ArgumentError("HyperFEM: the structured level (a `mass` form) needs the " *
+            "assembled tangent: use `CompiledBackend(jacobian = :assembled)` or write the inertia in the forms (general level)"))
         assem = assembler(bk, assem_U, U, V)
         # inner operator of the first stage at t = 0 (its structure is reused by every stage)
         c = stage_coefficients!(scheme, hist, 1, 1.0, 1.0)
         ctx = TimeContext(0.0, 1.0, 1, 1, c, hist, history)
         r0, j0 = _stage_forms(res, jac, structured, ctx, neumann, 0.0, identity)
+        check_skeleton(bk) do
+            v, du = get_fe_basis(V), get_trial_fe_basis(U)
+            ms = structured ? (mass(du, v),) : ()
+            ds = damping === nothing ? () : (damping(du, v),)
+            (r0(xh, v), j0(xh, du, v), ms..., ds...)
+        end
         op = build_operator(bk, r0, j0, U, V, assem, nothing)
-        M, C, opM, opC = structured ? _mass_matrices(bk, mass, damping, U, V, assem, mass_lumping) : (nothing, nothing, nothing, nothing)
+        dM = Float64[]
+        M, C, opM, opC = structured ? _mass_matrices(bk, mass, damping, U, V, assem, mass_lumping, dM) : (nothing, nothing, nothing, nothing)
         y = structured ? similar(x) : x                 # stage unknown: the state itself on the general level
         structured && fill!(y, zero(eltype(y)))
         stepop = TransientStepOperator(op, structured, M, C, hist, x, dorder)
+        if structured
+            append!(stepop.slave_diag, dM)
+            mass_lumping && (stepop.divisor = lumped_divisor(nonzeros(M), bk))
+        end
         # the Dirichlet inertia vectors are assembled by the operators of the mass and damping systems (the
         # compiled backend assembles a load vector only through an operator built by `linear_system`)
         stepop.opbd, stepop.opbdC = opM, opC
@@ -317,15 +349,20 @@ struct TransientModel{R,J,S<:TimeScheme,SP,D,N,AP,H<:StageHistory,C,HK,MF,PH,IN,
         structured && stage_energy !== nothing && error("HyperFEM: the stage energy is derived from `energy` on the structured level; `stage_energy` is for the general level")
         !structured && energy !== nothing && stage_energy === nothing && @warn "HyperFEM: on the general level the stored energy is reported only; the energy of the line searches needs `stage_energy(ctx)`"
         hooks = (injectivity=_injectivity_hook(injectivity), energy=energy, stage_energy=stage_energy, kinetic=kinetic,
-                 tangent_switch=tangent_switch, track_energies=track_energies)
+                 tangent_switch=tangent_switch, track_energies=track_energies, cell_states=cell_states)
         mop = _model_operator(hooks, spaces, stepop, structured)
         nls_cache = instantiate_caches(y, nls, mop)
         if structured
             A = nls_cache.A
             append!(stepop.map_M, nonzero_map(M, A))
             C === nothing || append!(stepop.map_C, nonzero_map(C, A))
+            append!(stepop.slave_pos, slave_positions(A, bk))
         end
         caches = TransientStepCache(nls, nls_cache, x, y, assem, bk, stepop, opM, opC, EnergyLog(x, hist.gd))
+        if mass_lumping && damping === nothing && !all(i -> implicit(scheme, i), 1:nstages(scheme))
+            nz = count(≤(0.0), stepop.divisor)
+            nz == 0 || error("HyperFEM: an explicit scheme with mass_lumping divides by the lumped mass, which is zero or negative on $nz free dofs")
+        end
 
         new{typeof(res),typeof(jac),typeof(scheme),typeof(spaces),typeof(dirbc),typeof(neumann),typeof(applicators),
             typeof(hist),typeof(caches),typeof(hooks),typeof(mass),typeof(physics),typeof(state_updater),
@@ -389,7 +426,7 @@ end
 TransientStepCache(nls, nls_cache, x, y, assem, backend, op, opM, opC, energies) =
     TransientStepCache{typeof(nls),typeof(nls_cache),typeof(x),typeof(assem),typeof(backend),typeof(op)}(
         nls, nls_cache, x, y, assem, backend, op, opM, opC, NaN, StageCoefficients(NaN, NaN, NaN, NaN, NaN), nothing, energies,
-        _inertia_mask(op, length(x)))
+        exclude_slaves!(_inertia_mask(op, length(x)), backend))
 
 
 # the forms of a stage: the user's forms of the context (general level) or the static forms at the stage
@@ -400,16 +437,23 @@ function _stage_forms(res, jac, structured::Bool, ctx, neumann, t::Float64, load
 end
 
 # mass and damping matrices of the structured level (the pattern of their own forms)
-function _mass_matrices(bk, mass, damping, U, V, assem, lumping::Bool)
+# (constraints: the slave diagonals zeroed, rule 4, their values into `dM`, before lumping)
+function _mass_matrices(bk, mass, damping, U, V, assem, lumping::Bool, dM::Vector{Float64})
     M, _, opM = linear_system(bk, mass, nothing, U, V, assem)
+    zero_slave_diagonal!(dM, M, bk)
     lumping && (M = _lump(M))
     if damping === nothing
         return M, nothing, opM, nothing
     end
     C, _, opC = linear_system(bk, damping, nothing, U, V, assem)
+    zero_slave_diagonal!(Float64[], C, bk)
     M, C, opM, opC
 end
-_lump(M::SparseMatrixCSC) = sparse(Diagonal(vec(sum(M; dims=2))))
+# the row sums on a diagonal pattern of exactly n entries (`nonzeros` is the diagonal, in order)
+function _lump(M::SparseMatrixCSC)
+    n = size(M, 1)
+    SparseMatrixCSC(n, n, collect(1:n+1), collect(1:n), vec(sum(M; dims=2)))
+end
 
 # the ModelOperator handed to the Newton: injectivity along the stage field, energy of the stage (§6)
 function _model_operator(hooks, spaces, stepop::TransientStepOperator, structured::Bool)
@@ -442,6 +486,7 @@ The FE function over the history `uₙ` (`ctx.u⁻` of the forms): during `post`
 step) the state the step started from; after `step!` the last accepted state (the history is committed).
 """
 get_previous_state(m::TransientModel) = m.hist.un
+get_cell_states(m::TransientModel) = m.hooks.cell_states
 
 #*******************************************************************************
 #    					 Energies and verbose output
@@ -550,7 +595,7 @@ rejection the state, the time, the Dirichlet values and the history are those of
 """
 function step!(m::TransientModel, st::TimeStep, stepping::TimeControl;
     ProjectDirichlet::Bool=false, load=identity, post=_NO_POST, presolver=nothing, on_bisection=nothing,
-    on_reject=nothing, on_converged=nothing)
+    on_reject=nothing, on_converged=nothing, _accept=nothing)
 
     U = m.spaces[1]
     h = m.hist
@@ -608,6 +653,14 @@ function step!(m::TransientModel, st::TimeStep, stepping::TimeControl;
     if ok
         _field_np1!(x, s, h, y, Δt)
         _dcopy!(_dirichlet_values(U), h.gd)
+        if _accept !== nothing && !_accept(t)
+            # an adaptive run changes the mesh (`_accept(t)` asks at uₙ₊₁): back to tₙ, the step is solved again on
+            # the new mesh; neither a bisection nor a rejection
+            x .= h.xn
+            y === x || fill!(y, zero(eltype(y)))
+            _dcopy!(_dirichlet_values(U), h.gdn)
+            return false
+        end
         en.tracked && _work_increment!(en, m, tn, t)
         post(t)
         if m.state_updater !== nothing || on_converged !== nothing
@@ -616,6 +669,7 @@ function step!(m::TransientModel, st::TimeStep, stepping::TimeControl;
             _converged_hook(on_converged, states)
         end
         commit!(s, h, x, Δt)
+        _fill_history!(m)
         m.history === nothing || commit!(m.history, x, h)
         en.tracked && _energies!(en, m, t)
         step_line_t(verbose, m, st.nsteps + 1, t, Δt, its, true, err, time() - t_step)
@@ -654,13 +708,19 @@ function _build_stage!(m::TransientModel, st::TimeStep, i::Int, tn::Float64, Δt
         _dcopy!(h.gd, _dirichlet_values(U))
     end
     coef = stage_coefficients!(s, h, i, Δt, h.Δt⁻)
+    # constraints: the known part of the stage field with its Dirichlet values (central differences: uₙ₊₁ with
+    # g(tₙ₊₁), not with the Taylor expansion of g; an identity for the other schemes)
+    h.use_β0 && fill_slaves!(h.b0, c.backend, h.b0d)
+    h.use_β0_np1 && fill_slaves!(h.b0np1, c.backend, h.b0np1d)
     ti = stage_time(s, tn, Δt, i)
     ctx = TimeContext(ti, Δt, st.nsteps + 1, i, coef, h, m.history)
     o.c = coef
     o.use_b0 = h.use_β0
     o.structured ? _stage_dirichlet!(U, s, h, coef) : _dcopy!(_dirichlet_values(U), _unknown_dirichlet(s, h))
     r, j = _stage_forms(m.res, m.jac, o.structured, ctx, m.neumann, ti, load)
-    o.inner = build_operator(c.backend, r, j, U, V, c.assem, o.inner)
+    # a stage without stiffness (s_K = 0, explicit) never evaluates the inner Jacobian: only the residual is updated
+    o.inner = o.structured && coef.s_K == 0.0 ? build_residual_operator(c.backend, r, j, U, V, c.assem, o.inner) :
+              build_operator(c.backend, r, j, U, V, c.assem, o.inner)
     if o.structured
         en = m.hooks.energy
         o.energy = en === nothing ? nothing : with_neumann_energy(en(ti), m.neumann, load(ti))
@@ -772,6 +832,7 @@ function _dirichlet_inertia!(m::TransientModel, c::StageCoefficients)
         end
     end
     nz || return
+    fill_slaves!(o.zfree, m.caches.backend, o.ad)    # constraints: the slaves with Dirichlet masters (Cᵀ M x⁰)
     zh = _fe_function(U, o.zfree, o.ad)
     lf = v -> m.mass(zh, v)
     o.opbd = load_vector!(m.caches.backend, o.bd, lf, U, V, m.caches.assem, o.opbd)
@@ -782,6 +843,7 @@ function _dirichlet_inertia!(m::TransientModel, c::StageCoefficients)
                 o.ad[i][k] = c.α1 * _dirichlet_unknown(m.scheme, h, i, k) + h.b1d[i][k]
             end
         end
+        fill_slaves!(o.zfree, m.caches.backend, o.ad)
         lfC = v -> m.damping(zh, v)
         o.opbdC = load_vector!(m.caches.backend, o.w, lfC, U, V, m.caches.assem, o.opbdC)
         o.bd .+= o.w
@@ -800,9 +862,11 @@ function _reassemble_mass!(m::TransientModel)
     o = c.op
     U, V = m.spaces[1], m.spaces[2]
     c.opM = linear_system!(c.backend, o.M, o.w, m.mass, nothing, U, V, c.assem, c.opM)
+    zero_slave_diagonal!(o.slave_diag, o.M, c.backend)
     m.mass_lumping && error("HyperFEM: mass_lumping with mass_update = :step is not supported")
     if o.C !== nothing
         c.opC = linear_system!(c.backend, o.C, o.w, m.damping, nothing, U, V, c.assem, c.opC)
+        zero_slave_diagonal!(Float64[], o.C, c.backend)
     end
     nothing
 end
@@ -811,14 +875,22 @@ end
 function _solve_stage!(m::TransientModel, y::AbstractVector, Δt::Float64, implicit_stage::Bool)
     c = m.caches
     nls, cache = c.nls, c.nls_cache
+    gy = _unknown_dirichlet(m.scheme, m.hist)     # constraints: the slaves of y with the Dirichlet values of y
+    if !implicit_stage && _diagonal_stage(m)
+        _solve_diagonal_stage!(c.op, cache.b, y)
+        fill_slaves!(y, c.backend, gy)
+        return true
+    end
     policy = implicit_stage ? m.tangent_update : :Δt
     mop = _model_operator(m.hooks, m.spaces, c.op, c.op.structured)
     if policy === :iteration
+        fill_slaves!(y, c.backend, gy)
         Algebra.solve!(y, nls, mop, cache; r_reference=_residual_reference(c.op, m.hist, y))
         return nls_converged(nls)
     end
     A, b, dx = cache.A, cache.b, cache.dx
     fill!(y, zero(eltype(y)))
+    fill_slaves!(y, c.backend, gy)
     if policy === :step || c.Δt_assembled != Δt || c.coef_assembled != c.op.c
         jacobian!(A, mop, y)
         numerical_setup!(cache, y)
@@ -828,8 +900,19 @@ function _solve_stage!(m::TransientModel, y::AbstractVector, Δt::Float64, impli
     residual!(b, mop, y)
     b .*= -1.0
     Algebra.solve!(dx, numerical_setup(cache), b)
-    y .= dx
+    y .= dx                                       # the masters of the guess are zero: y = y⁰ + dy at the masters
+    fill_slaves!(y, c.backend, gy)
     return linear_converged(numerical_setup(cache))
+end
+# an explicit stage with a lumped mass and no damping: the stage residual is affine in y with the diagonal
+# matrix α M (α₂ for second order, α₁ for first order), so y = −b(0) ./ (α m), without the linear solver
+_diagonal_stage(m::TransientModel) = m.mass_lumping && m.caches.op.C === nothing
+function _solve_diagonal_stage!(o::TransientStepOperator, b::AbstractVector, y::AbstractVector)
+    fill!(y, zero(eltype(y)))
+    residual!(b, o, y)
+    α = o.dorder == 2 ? o.c.α2 : o.c.α1
+    y .= .-b ./ (α .* o.divisor)
+    true
 end
 # scale of the stage residual for the relative criterion of the Newton: the inertia term at the initial
 # guess (structured level; one SpMV), which a good predictor makes `‖R₀‖` much smaller than
@@ -876,6 +959,7 @@ function _project_dirichlet!(m::TransientModel, st::TimeStep, tn::Float64, Δt::
     c.projection = dirichlet_projection!(c.backend, A, b, r, j, uh, ∆U, V, c.assem, c.projection)
     ns = projection_setup!(c.nls_cache, h.xn)
     Algebra.solve!(dx, ns, b)
+    fill_slaves!(dx, c.backend, ∆U)         # constrained dofs of the increment, with the increment of the conditions
     duh = FEFunction(∆U, dx)
     dirichlet_step(c.nls.linesearch, m, uh, duh)
 end
@@ -911,12 +995,8 @@ function solve!(m::TransientModel; stepping, ProjectDirichlet::Bool=false, load=
         c = m.caches
         nls, x = c.nls, c.x
         verbose = nls_verbosity(nls)
-        nls_reset!(nls)
         t_run = time()
-        st = TimeStep(stepping)
-        stepping isa AdaptiveStepping && !has_error_estimate(m.scheme) &&
-            error("HyperFEM: $(typeof(m.scheme)) has no local error estimate; use TimeStepping")
-        initialize!(m, st; load)
+        st = _start_run!(m, stepping, load)
 
         flagconv = 1
         Δtmin, Δtmax = Inf, 0.0
@@ -938,6 +1018,16 @@ function solve!(m::TransientModel; stepping, ProjectDirichlet::Bool=false, load=
     end
 end
 
+# The start of a run (also of an adaptive run): the time step of `stepping` and the history at its start
+function _start_run!(m::TransientModel, stepping::TimeControl, load)
+    nls_reset!(m.caches.nls)
+    st = TimeStep(stepping)
+    stepping isa AdaptiveStepping && !has_error_estimate(m.scheme) &&
+        error("HyperFEM: $(typeof(m.scheme)) has no local error estimate; use TimeStepping")
+    initialize!(m, st; load)
+    st
+end
+
 """
     initialize!(m::TransientModel, st::TimeStep; load=identity)
 
@@ -950,12 +1040,14 @@ function initialize!(m::TransientModel, st::TimeStep; load=identity)
     h = m.hist
     c = m.caches
     TrialFESpace!(U, m.applicators[1], load(st.t); stage=st.t)
+    fill_slaves!(c.x, c.backend, U)
     h.xn .= c.x
     _dcopy!(h.gdn, _dirichlet_values(U))
     h.nstored = 0
     h.Δt⁻ = 0.0
     h.Δt⁻⁻ = 0.0
     m.initial_acceleration === :solve && _initial_acceleration!(m, st.t, st.Δt, load)
+    _fill_history!(m)
     c.Δt_assembled = NaN
     _start_energies!(c.energies, m, st.t, nls_verbosity(c.nls))
     nothing
@@ -988,11 +1080,13 @@ function _initial_acceleration!(m::TransientModel, t0::Float64, Δt::Float64, lo
         gd0[i][k] == 0.0 || (nz = true)
     end
     if nz
+        fill_slaves!(o.zfree, c.backend, o.ad)
         zh = _fe_function(U, o.zfree, o.ad)
         o.opbd = load_vector!(c.backend, o.bd, v -> m.mass(zh, v), U, V, c.assem, o.opbd)
         b .-= o.bd
         if second && o.C !== nothing
             for i in eachindex(h.vdn); o.ad[i] .= h.vdn[i]; end
+            fill_slaves!(o.zfree, c.backend, o.ad)
             o.opbdC = load_vector!(c.backend, o.w, v -> m.damping(zh, v), U, V, c.assem, o.opbdC)
             b .-= o.w
         end
@@ -1012,3 +1106,15 @@ function _initial_acceleration!(m::TransientModel, t0::Float64, Δt::Float64, lo
 end
 
 _has_state_updater(m::TransientModel) = m.state_updater !== nothing
+
+# constraints: every vector of the history satisfies them with its own Dirichlet values (after every commit, at
+# the start, and after a transfer to a new mesh); the affine combinations of the schemes keep them otherwise
+function _fill_history!(m::TransientModel)
+    b = m.caches.backend
+    b isa ConstrainedBackend || return nothing
+    h = m.hist
+    for (x, g) in ((h.xn, h.gdn), (h.xnm1, h.gdnm1), (h.vn, h.vdn), (h.an, h.adn), (h.ẋn, h.ẋdn), (h.ẋnm1, h.ẋdnm1))
+        fill_slaves!(x, b, g)
+    end
+    nothing
+end

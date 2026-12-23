@@ -141,20 +141,23 @@ end
 
 """
     PETScSolver(U::MultiFieldFESpace; ksp=:gmres, blocks=fill(:gamg, num_fields(U)), split=:additive,
-                schur=(fact=:upper, precondition=:a11), negate=:last, fieldnames, kwargs...)
+                schur=(fact=:upper, precondition=:a11), negate=:last, fieldnames, constraints=nothing, kwargs...)
 
 Block preconditioner (`pc = :fieldsplit`) for the tangent assembled on the consecutive multi-field
 space `U`: `fields = field_ranges(U)`, `nullspace = near_nullspace(U)` (the rigid modes of the vector
 fields, the constants of the scalar ones, split by block), and `negate = :last` (the equations of
 the last field, the potential of the electro- and magneto-mechanical drivers, so that the saddle point
 becomes positive-real; a range or `nothing` otherwise). `fieldnames` default to `"u"` for a vector
-field and `"phi"` for a scalar one when there is one of each, `"f1", "f2", …` otherwise.
+field and `"phi"` for a scalar one when there is one of each, `"f1", "f2", …` otherwise. `constraints`: those of the
+model on a mesh with hanging nodes (see [`near_nullspace`](@ref)).
 """
 function PETScSolver(U::MultiFieldFESpace; ksp::Symbol=:gmres, blocks=fill(:gamg, num_fields(U)), split::Symbol=:additive,
-                     schur::NamedTuple=(fact=:upper, precondition=:a11), negate=:last, fieldnames=_default_fieldnames(U), kwargs...)
+                     schur::NamedTuple=(fact=:upper, precondition=:a11), negate=:last, fieldnames=_default_fieldnames(U),
+                     constraints=nothing, kwargs...)
   fields = field_ranges(U)
   neg = negate === :last ? fields[end] : negate
-  PETScSolver(ksp, :fieldsplit; fields, blocks, split, schur, nullspace=near_nullspace(U), negate=neg, fieldnames, kwargs...)
+  PETScSolver(ksp, :fieldsplit; fields, blocks, split, schur, nullspace=near_nullspace(U; constraints), negate=neg,
+              fieldnames, kwargs...)
 end
 
 function _default_fieldnames(U::MultiFieldFESpace)
@@ -214,7 +217,7 @@ end
 """
     AMGSolver(krylov=:cg; rtol=1e-6, atol=0.0, maxiter=500, restart=30, reuse=1, nullspace=nothing,
               fields=UnitRange{Int}[], split=:additive, negate=nothing)
-    AMGSolver(U::MultiFieldFESpace; krylov=:gmres, split=:additive, negate=:last, kwargs...)
+    AMGSolver(U::MultiFieldFESpace; krylov=:gmres, split=:additive, negate=:last, constraints=nothing, kwargs...)
 
 Pure-Julia counterpart of [`PETScSolver`](@ref) (needs `import AlgebraicMultigrid`, which activates the
 extension; imported rather than used because the package exports its own `solve!`): IterativeSolvers' `cg` or `gmres` preconditioned by one V-cycle of AlgebraicMultigrid's
@@ -225,7 +228,8 @@ AMG); `atol = 0` for the same reason as in [`PETScSolver`](@ref). With `fields` 
 :additive` (block Jacobi), `:multiplicative` (block Gauss–Seidel, lower triangular) or `:schur` (two
 fields, upper block triangular with the Schur complement approximated by its diagonal block, PETSc's
 `upper, a11`); `negate` as in `PETScSolver` (the φ equations of a saddle point). The constructor from
-the space fills `fields`, `nullspace` and `negate = :last`. Block preconditioners need `:gmres`. Serial; it is the variant used in CI, where installing PETSc is slow, and the reference for
+the space fills `fields`, `nullspace` (with `constraints`, as in `PETScSolver(U; …)`) and `negate = :last`. Block
+preconditioners need `:gmres`. Serial; it is the variant used in CI, where installing PETSc is slow, and the reference for
 the Newton integration (`linear_converged`, lagged setups).
 """
 struct AMGSolver <: Algebra.LinearSolver
@@ -262,10 +266,11 @@ struct AMGSolver <: Algebra.LinearSolver
   end
 end
 
-function AMGSolver(U::MultiFieldFESpace; krylov::Symbol=:gmres, split::Symbol=:additive, negate=:last, kwargs...)
+function AMGSolver(U::MultiFieldFESpace; krylov::Symbol=:gmres, split::Symbol=:additive, negate=:last, constraints=nothing,
+                   kwargs...)
   fields = field_ranges(U)
   neg = negate === :last ? fields[end] : negate
-  AMGSolver(krylov; fields, split, nullspace=near_nullspace(U), negate=neg, kwargs...)
+  AMGSolver(krylov; fields, split, nullspace=near_nullspace(U; constraints), negate=neg, kwargs...)
 end
 
 Algebra.symbolic_setup(s::AMGSolver, A::AbstractMatrix) = amg_symbolic_setup(s, A)
@@ -362,7 +367,7 @@ _modes(U::SingleFieldFESpace) = (nc = _num_components(U); nc == 1 ? Any[x -> 1.0
 _zero_mode(U::SingleFieldFESpace) = (nc = _num_components(U); nc == 1 ? (x -> 0.0) : (x -> zero(VectorValue{nc,Float64})))
 
 """
-    near_nullspace(U::FESpace) -> Matrix{Float64}
+    near_nullspace(U::FESpace; constraints = nothing) -> Matrix{Float64}
 
 Near-null space of a tangent assembled on the trial space `U`, as an orthonormal matrix of free dofs
 × modes: the rigid-body modes (translations and rotations, 3 in 2D and 6 in 3D) of every
@@ -372,13 +377,28 @@ own block (a mode of u is zero on φ). Modes that vanish on the free dofs (e.g. 
 constrained by Dirichlet conditions) are dropped; an error if none is left. A vector field with fewer
 or more components than the space dimension gets its translations only. Independent of the Dirichlet values, so it is
 computed once per space and passed to the solver: `PETScSolver(:cg, :gamg; nullspace = near_nullspace(U))`.
+`constraints` (hanging nodes, those of the model): the modes are zero on the slaves, where the condensed tangent holds
+only a diagonal (AlgebraicMultigrid gives the same iterations without it; PETSc's AMG not measured).
 """
-function near_nullspace(U::SingleFieldFESpace)
+function near_nullspace(U::SingleFieldFESpace; constraints=nothing)
   cols = [get_free_dof_values(interpolate(f, U)) for f in _modes(U)]
-  _orthonormal(reduce(hcat, cols))
+  _orthonormal(_zero_slaves!(reduce(hcat, cols), constraints, U))
 end
 
-function near_nullspace(U::MultiFieldFESpace)
+_zero_slaves!(B, c::Tuple{Any}, U::SingleFieldFESpace) = _zero_slaves!(B, c[1], U)
+_zero_slaves!(B, c, ::SingleFieldFESpace) = (c === nothing || (B[c.slaves, :] .= 0.0); B)
+function _zero_slaves!(B, cs, U::MultiFieldFESpace)
+  cs === nothing && return B
+  cs isa Union{Tuple,AbstractVector} && length(cs) == num_fields(U) || throw(ArgumentError(
+    "HyperFEM: near_nullspace: the constraints of a multi-field space are one per field (`nothing` for a field " *
+    "without them)"))
+  for (r, c) in zip(field_ranges(U), cs)
+    c === nothing || (B[r[c.slaves], :] .= 0.0)
+  end
+  B
+end
+
+function near_nullspace(U::MultiFieldFESpace; constraints=nothing)
   nf = num_fields(U)
   cols = Vector{Float64}[]
   for i in 1:nf
@@ -388,7 +408,7 @@ function near_nullspace(U::MultiFieldFESpace)
       push!(cols, get_free_dof_values(interpolate(fs, U)))
     end
   end
-  _orthonormal(reduce(hcat, cols))
+  _orthonormal(_zero_slaves!(reduce(hcat, cols), constraints, U))
 end
 
 """

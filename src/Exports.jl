@@ -66,6 +66,7 @@ end
 @publish PhysicalModels ThermalVolumetric
 @publish PhysicalModels ThermalDeviatoric
 @publish PhysicalModels IdealDielectric
+@publish PhysicalModels IdealDielectric2D
 @publish PhysicalModels Magnetic
 @publish PhysicalModels IdealMagnetic
 @publish PhysicalModels IdealMagnetic2D
@@ -94,6 +95,7 @@ end
 
 @publish PhysicalModels Mechano
 @publish PhysicalModels Thermo
+@publish PhysicalModels Micromorphic
 @publish PhysicalModels Electro
 @publish PhysicalModels Magneto
 @publish PhysicalModels ThermoMechano
@@ -163,10 +165,17 @@ end
 @publish ComputationalModels  get_assemblers
 @publish ComputationalModels  StaticNonlinearModel
 @publish ComputationalModels  StaticLinearModel
+@publish ComputationalModels  AdaptiveModel
+@publish ComputationalModels  MeshAdaptivity
+@publish ComputationalModels  get_cell_states
 @publish ComputationalModels  NonlinearStepCache
 @publish ComputationalModels  LinearSystemCache
 @publish ComputationalModels  solve!
 @publish ComputationalModels  TransientModel
+@publish ComputationalModels  HarmonicModel
+@publish ComputationalModels  sweep!
+@publish ComputationalModels  get_matrix
+@publish ComputationalModels  get_vector
 @publish ComputationalModels  QuasiStatic
 @publish ComputationalModels  BDF
 @publish ComputationalModels  Theta
@@ -198,6 +207,8 @@ end
 @publish ComputationalModels  dirichlet_preconditioning!
 @publish ComputationalModels  FieldWriter
 @publish ComputationalModels  write_fields
+@publish ComputationalModels  complex_fields
+@publish ComputationalModels  level_db
 @publish ComputationalModels  PostProcessor
 @publish ComputationalModels  vtk_save
 @publish ComputationalModels  get_pvd
@@ -229,6 +240,7 @@ end
 @publish ComputationalModels Transfer
 @publish ComputationalModels transfer!
 @publish ComputationalModels transfer_transpose!
+@publish ComputationalModels QuadratureTransfer
 @publish ComputationalModels is_gather
 @publish ComputationalModels interpolate_L2_field
 @publish ComputationalModels L2_projection
@@ -243,6 +255,13 @@ end
 @publish DiscreteModeling add_tag_from_vertex_filter!
 @publish DiscreteModeling aspect_ratio
 @publish DiscreteModeling element_size
+
+@publish MeshAdaptation MeshForest
+@publish MeshAdaptation MeshChange
+@publish MeshAdaptation adapt_mesh!
+@publish MeshAdaptation cell_level
+@publish MeshAdaptation discrete_model
+@publish MeshAdaptation hanging_constraints
 
 @publish Solvers NewtonRaphson
 @publish Solvers NewtonTolerances

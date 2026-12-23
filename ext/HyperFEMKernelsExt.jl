@@ -1,27 +1,43 @@
 module HyperFEMKernelsExt
 
 # Compiled backend (HyperFEMKernels) for HyperFEM's drivers: `StaticNonlinearModel(...; backend = :compiled)` and
-# `StaticLinearModel(...; backend = :compiled)`.
-# The first load step builds a `KernelOperator` (tables, sparsity pattern, colouring); later
-# steps only re-capture the weak form for the new load factor with `update`.
+# `StaticLinearModel(...; backend = :compiled)` (and `HarmonicModel`, through the hooks of the linear drivers).
+# The first load step builds a `KernelOperator` (an `AffineKernelOperator` for the linear drivers: tables, sparsity
+# pattern, colouring); later steps only re-capture the weak form for the new load factor with `update`.
 
 using HyperFEM
-using HyperFEM.Backends: CompiledBackend
+using HyperFEM.Backends: CompiledBackend, ConstrainedBackend
 using HyperFEM.PhysicalModels: PhysicalModel, initial_state, build_state
+using HyperFEM.ComputationalModels: load_form
 import HyperFEMKernels
 using HyperFEMKernels: KernelOperator, update, KernelState, MatrixFreeJacobian, MatrixFreeSolver, sparsity_pattern
-using HyperFEMKernels: KernelFunctional
+using HyperFEMKernels: KernelFunctional, AffineKernelOperator
+using HyperFEMKernels: allocate_matrix_and_vector, assemble_matrix_and_vector!, assemble_matrix!, assemble_vector!
 using Gridap.FESpaces: FEFunction
 using Gridap: ∫, ∇
 using Gridap.Algebra: residual!, jacobian!, zero_initial_guess, SymbolicSetup, NumericalSetup
-using Gridap.Algebra: allocate_residual, allocate_jacobian
 
 # options of the backend for a new operator (`jacobian` only where the Newton may use the matrix-free tangent)
 _options(b::CompiledBackend) = (nthreads=b.nthreads, linear_maps=b.linear_maps)
 
-function HyperFEM.ComputationalModels.build_operator(b::CompiledBackend, res, jac, U, V, assem, previous)
+# Constraints between dofs (hanging nodes, `constraints` of the static drivers): the kernel operators condense the
+# system themselves (Cᵀ r, Cᵀ J C at a filled copy of the state) and the builders below take both backends.
+const Compiled = Union{CompiledBackend,ConstrainedBackend{CompiledBackend}}
+_options(b::ConstrainedBackend) = (; _options(b.backend)..., constraints=b.constraints)
+_jacobian(b::CompiledBackend) = b.jacobian
+_jacobian(b::ConstrainedBackend) = b.backend.jacobian
+
+# The Newton fills the constrained dofs of every increment, so that the state stays conforming along the line search
+HyperFEM.Solvers.fill_increment!(op::KernelOperator, dx) = HyperFEMKernels.fill_slaves!(dx, op; homogeneous=true)
+
+function HyperFEM.ComputationalModels.build_operator(b::Compiled, res, jac, U, V, assem, previous)
     previous isa KernelOperator ? update(previous, res, jac) :
-        KernelOperator(res, jac, U, V; jacobian=b.jacobian, _options(b)...)
+        KernelOperator(res, jac, U, V; jacobian=_jacobian(b), _options(b)...)
+end
+
+function HyperFEM.ComputationalModels.build_residual_operator(b::Compiled, res, jac, U, V, assem, previous)
+    previous isa KernelOperator ? HyperFEMKernels.update_residual(previous, res) :
+        HyperFEM.ComputationalModels.build_operator(b, res, jac, U, V, assem, previous)
 end
 
 # Dirichlet projection (`solve!(...; ProjectDirichlet=true)`): the linearised problem
@@ -31,11 +47,11 @@ end
 # operator of the previous step is reused (`update`): same spaces, pattern and colouring. The system
 # is assembled into the tangent and the residual of the Newton cache, whose pattern (that of the
 # model's operator on U, V) is the one of this operator (∆U shares the free dofs of U).
-function HyperFEM.ComputationalModels.dirichlet_projection!(bk::CompiledBackend, A, b, res, jac, uh, ∆U, V, assem, previous)
+function HyperFEM.ComputationalModels.dirichlet_projection!(bk::Compiled, A, b, res, jac, uh, ∆U, V, assem, previous)
     r(du, v) = jac(uh, du, v) + res(uh, v)
     j(du, ddu, v) = jac(uh, ddu, v)
     op = previous isa KernelOperator ? update(previous, r, j) :
-        KernelOperator(r, j, ∆U, V; jacobian=bk.jacobian, _options(bk)...)
+        KernelOperator(r, j, ∆U, V; jacobian=_jacobian(bk), _options(bk)...)
     _check_pattern(A, op, previous)
     x0 = zero_initial_guess(op)
     residual!(b, op, x0)
@@ -44,85 +60,62 @@ function HyperFEM.ComputationalModels.dirichlet_projection!(bk::CompiledBackend,
     op
 end
 
-# Linear problems (`StaticLinearModel(...; backend = :compiled)`): the affine problem K x = b of
-# bf(u, v) = lf(v) is the operator r(u, v) = bf(u, v) - lf(v), j(u, du, v) = bf(du, v) at u = 0, so
-# K = j and b = -r(0); r(0) carries the Dirichlet lift (the FE function of u = 0 holds the Dirichlet
-# values of U, read by the kernels at every assembly). Re-assembly re-captures the forms with
-# `update` (same tables, pattern and colouring), as the nonlinear driver does per load step. A
-# linear form returning a number (`l(v) = 0.0`, no load) is accepted as in Gridap.
-_linear_res(bf, lf) = (u, v) -> _minus(bf(u, v), lf(v))
-_linear_res(bf, ::Nothing) = bf
-_linear_jac(bf) = (u, du, v) -> bf(du, v)
-_load_res(lf) = (u, v) -> -1.0 * _contribution(lf(v))
-_minus(a, b) = a - b
-_minus(a, b::Number) = iszero(b) ? a : error("HyperFEM: a linear form must return integrals (got $b)")
-_contribution(c) = c
-_contribution(c::Number) = iszero(c) ? error("HyperFEM: a linear form without integrals (got $c) cannot be assembled by the kernel backend") :
-    error("HyperFEM: a linear form must return integrals (got $c)")
-
-_kernel_operator(b, op, r, j, U, V) =
-    op isa KernelOperator ? update(op, r, j) : KernelOperator(r, j, U, V; _options(b)...)
-
-function _linear_assemble!(K, b, op, x0)
-    jacobian!(K, op, x0)
-    if b !== nothing
-        residual!(b, op, x0)
-        b .*= -1.0
-    end
-end
+# Linear problems (`StaticLinearModel`, `HarmonicModel`, the mass matrices of `TransientModel`): an
+# `AffineKernelOperator`, which assembles K of bf(du, v) and b = lf - K_fD u_D (the Dirichlet lift, linear in the
+# Dirichlet values of U read at every assembly) in one pass. Re-assembly re-captures the forms with `update` (same
+# tables, pattern and colouring); a new load alone keeps the bilinear form (`update(op, lf)`). The load is
+# `load_form(lf, V)`, shared with the lazy backend (a linear form returning zero is no load).
 
 # `K` was allocated from the pattern of a previous operator (or of the model's operator, for the Dirichlet
 # projection): `update` keeps it unless fallback terms (assembled by Gridap) changed the pattern, which the
 # setup of the model could not follow.
-function _check_pattern(K, op::KernelOperator, previous)
-    previous isa KernelOperator && op.pattern === previous.pattern && return
+function _check_pattern(K, op, previous)
+    HyperFEMKernels.same_pattern(op, previous) && return
     A0 = sparsity_pattern(op)
     (size(K) == size(A0) && K.colptr == A0.colptr && K.rowval == A0.rowval) ||
         error("HyperFEM: the sparsity pattern of the kernel operator does not match the matrix it assembles into")
 end
 _check_pattern(::MatrixFreeJacobian, ::KernelOperator, previous) = nothing   # the operator is prepared, not assembled
 
-function HyperFEM.ComputationalModels.linear_system(bk::CompiledBackend, bf, lf, U, V, assem)
-    op = KernelOperator(_linear_res(bf, lf), _linear_jac(bf), U, V; _options(bk)...)
-    x0 = zero_initial_guess(op)
-    K, b = allocate_jacobian(op, x0), allocate_residual(op, x0)
-    _linear_assemble!(K, lf === nothing ? nothing : b, op, x0)
+# K and, with a linear form (even one returning zero: b = -K_fD u_D), b; without one `b` is not touched
+_assemble!(K, b, op, ::Nothing) = assemble_matrix!(K, op)
+_assemble!(K, b, op, lf) = assemble_matrix_and_vector!(K, b, op)
+
+function HyperFEM.ComputationalModels.linear_system(bk::Compiled, bf, lf, U, V, assem)
+    K, b, op = HyperFEM.ComputationalModels.allocate_linear_system(bk, bf, lf, U, V, assem)
+    _assemble!(K, b, op, lf)
     K, b, op
 end
 
-# the operator and the arrays of `linear_system` without assembling (the first `linear_system!` rebinds the forms)
-function HyperFEM.ComputationalModels.allocate_linear_system(bk::CompiledBackend, bf, lf, U, V, assem)
-    op = KernelOperator(_linear_res(bf, lf), _linear_jac(bf), U, V; _options(bk)...)
-    x0 = zero_initial_guess(op)
-    K, b = allocate_jacobian(op, x0), allocate_residual(op, x0)
+# the operator and the arrays of `linear_system` without assembling (zeroed `b`)
+function HyperFEM.ComputationalModels.allocate_linear_system(bk::Compiled, bf, lf, U, V, assem)
+    op = AffineKernelOperator(bf, load_form(lf, V), U, V; _options(bk)...)
+    K, b = allocate_matrix_and_vector(op)
     fill!(b, zero(eltype(b)))
     K, b, op
 end
 
-function HyperFEM.ComputationalModels.linear_system!(bk::CompiledBackend, K, b, bf, lf, U, V, assem, previous)
-    op = _kernel_operator(bk, previous, _linear_res(bf, lf), _linear_jac(bf), U, V)
+function HyperFEM.ComputationalModels.linear_system!(bk::Compiled, K, b, bf, lf, U, V, assem, previous)
+    op = previous isa AffineKernelOperator ? update(previous, bf, load_form(lf, V)) :
+        AffineKernelOperator(bf, load_form(lf, V), U, V; _options(bk)...)
     _check_pattern(K, op, previous)
-    _linear_assemble!(K, lf === nothing ? nothing : b, op, zero_initial_guess(op))
+    _assemble!(K, b, op, lf)
     op
 end
 
-# right-hand side of an L2Projector: the operator is matrix-free (the mass is never assembled) and only its residual
-# is evaluated; the next projections update the form (a new field x) without building new tables
-function HyperFEM.ComputationalModels.projection_rhs!(bk::CompiledBackend, b, lf, jf, W, previous)
-    r = (u, v) -> lf(v)
-    op0, x0 = previous === nothing ? (nothing, nothing) : previous
-    op = op0 isa KernelOperator ? update(op0, r, jf) :
-        KernelOperator(r, jf, W, W; jacobian=:matrixfree, _options(bk)...)
-    x0 === nothing && (x0 = zero_initial_guess(op))
-    residual!(b, op, x0)
-    (op, x0)
+# right-hand side of an L2Projector: a load-only operator (no mass form); the next projections change the load
+# (a new field x) without building new tables
+function HyperFEM.ComputationalModels.projection_rhs!(bk::CompiledBackend, b, lf, W, previous)
+    op = previous === nothing ? AffineKernelOperator(nothing, lf, W, W; _options(bk)...) : update(previous, lf)
+    assemble_vector!(b, op)
+    op
 end
 
-function HyperFEM.ComputationalModels.load_vector!(::CompiledBackend, b, lf, U, V, assem, previous)
-    previous isa KernelOperator || error("HyperFEM: load_vector! with the kernel backend needs the operator of linear_system")
-    op = update(previous, _load_res(lf), previous.jac)
-    residual!(b, op, zero_initial_guess(op))
-    b .*= -1.0
+function HyperFEM.ComputationalModels.load_vector!(::Compiled, b, lf, U, V, assem, previous)
+    previous isa AffineKernelOperator ||
+        throw(ArgumentError("HyperFEM: load_vector! with the compiled backend needs the operator of linear_system"))
+    op = update(previous, load_form(lf, V))
+    assemble_vector!(b, op)
     op
 end
 
@@ -190,5 +183,15 @@ end
 # with the engine through HyperFEMKernels' `update_state!(updater, ::KernelState, ...)`.
 HyperFEMKernels.KernelState(model::PhysicalModel, points) = KernelState(model, initial_state(model), points)
 HyperFEMKernels.KernelState(model::PhysicalModel, A0, points) = build_state(KernelState, model, A0, points)
+
+# The geometry tables of the states, kept by triangulation, are dropped at every mesh change of an adaptive model
+__init__() = push!(HyperFEM.ComputationalModels.MESH_CHANGE_HOOKS, HyperFEMKernels.empty_caches!)
+
+# States after an adaptation: the gather of a QuadratureTransfer on the dense matrices
+function HyperFEM.ComputationalModels.transfer!(new::KernelState, Q::HyperFEM.ComputationalModels.QuadratureTransfer,
+                                                old::KernelState)
+    HyperFEM.ComputationalModels._gather_states!(new.values, Q, old.values)
+    new
+end
 
 end # module

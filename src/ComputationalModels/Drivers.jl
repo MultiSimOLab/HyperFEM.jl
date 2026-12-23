@@ -72,17 +72,17 @@ function step_header(v::Int, n::Int, Λ, ΔΛ)
     v >= 2 || return
     printstyled(@sprintf("━━ Step %d ━━ Λ = %.4f  ΔΛ = %.4f ━━\n", n, Λ, ΔΛ); bold=true)
 end
-function step_line(v::Int, nls::NewtonRaphson, n::Int, Λ, ΔΛ, ok::Bool, t, grown::Bool=false)
+function step_line(v::Int, nls::NewtonRaphson, n::Int, Λ, ΔΛ, ok::Bool, t, grown::Bool=false, failed::String="→ bisect")
     v == 1 || return
     r = residual_history(nls)[end]
     np = count(==(:projected), mode_history(nls))
     @printf("step %4d  Λ = %.4f  ΔΛ = %.4f  it = %3d  ‖R‖ = %.3e  ", n, Λ, ΔΛ, num_iterations(nls), r)
-    printstyled(ok ? "✓" : "✗ → bisect"; color=ok ? :green : :yellow)
+    printstyled(ok ? "✓" : "✗ " * failed; color=ok ? :green : :yellow)
     np > 0 && print("  (projected $np)")
     grown && printstyled("  ↑ ΔΛ"; color=:cyan)
     @printf("  %.2f s\n", t)
 end
-step_line(v::Int, ::NonlinearSolver, n, Λ, ΔΛ, ok, t, grown=false) = nothing
+step_line(v::Int, ::NonlinearSolver, n, Λ, ΔΛ, ok, t, grown=false, failed="") = nothing
 function run_summary(v::Int, nls::NewtonRaphson, Λ, nsteps::Int, nbisect::Int, t)
     v >= 1 || return
     @printf("Λ = %.4f reached: %d steps, %d bisections, %.2f s\n", Λ, nsteps, nbisect, t)
@@ -173,7 +173,7 @@ function Algebra.numerical_setup!(c::LinearSystemCache{NS}) where {NS}
         c.ns = numerical_setup(c.ss, c.K)
         c.stale = false
     elseif c.stale
-        numerical_setup!(c.ns, c.K)
+        update_setup!(c.ns, c.K)
         c.stale = false
     end
     return c.ns::NS
@@ -212,6 +212,10 @@ build_operator(::LazyBackend, res, jac, U, V, assem, previous) =
     get_algebraic_operator(FEOperator(res, jac, U, V, assem))
 build_operator(b::AbstractBackend, res, jac, U, V, assem, previous) = Backends.not_available(b, "the drivers")
 
+# the operator of a stage whose Jacobian is never evaluated (explicit stages of TransientModel): a backend may
+# update only the residual of `previous` and keep its Jacobian; by default the full operator
+build_residual_operator(b::AbstractBackend, res, jac, U, V, assem, previous) = build_operator(b, res, jac, U, V, assem, previous)
+
 """
     dirichlet_projection!(backend, A, b, res, jac, uh, ∆U, V, assem, previous) -> op
 
@@ -240,19 +244,22 @@ dirichlet_projection!(bk::AbstractBackend, A, b, res, jac, uh, ∆U, V, assem, p
 # (HyperFEM's `NewtonCache`; Gridap's `NewtonRaphsonCache` has the same fields)
 projection_system(c) = (c.A, c.b, c.dx)
 projection_setup!(c::NewtonCache, x) = numerical_setup!(c, x)
-projection_setup!(c, x) = numerical_setup!(c.ns, c.A)
+projection_setup!(c, x) = update_setup!(c.ns, c.A)
 
 """
     StaticNonlinearModel(res, jac, U, V, dirichlet; nls, xh, xh⁻, neumann=nothing, backend=:lazy,
                          injectivity=nothing, energy=nothing, tangent_switch=nothing, state_updater=nothing,
-                         physics=nothing, t_end=nothing)
+                         physics=nothing, t_end=nothing, constraints=nothing, cell_states=nothing)
 
 Incremental nonlinear model: `res(Λ)` and `jac(Λ)` are the forms at the stage Λ, `dirichlet` the
 `BoundaryConditions` of `U` and `neumann` the [`NeumannConditions`](@ref) added at the load of every step.
 `backend` (`:lazy`, `:compiled` or an [`AbstractBackend`](@ref)) evaluates and assembles the forms; `injectivity`,
 `energy` and `tangent_switch` are hooks of the Newton solver; `state_updater(xh, xh⁻)` updates the physics after
-every converged step. `physics` with `t_end` (the time the load takes, from t = 0) receives
-`update_time_step!(physics, t_end ΔΛ)` before every attempt, bisections included. See [The static model](@ref).
+every converged step; `physics` with `t_end` receives `update_time_step!(physics, t_end ΔΛ)` before every attempt;
+`constraints` (`hanging_constraints`) keep the state conforming on meshes with hanging nodes; `cell_states` (a state
+at quadrature points, a tuple of them or `nothing`) names the states that an [`AdaptiveModel`](@ref) carries to the
+new mesh (see [`get_cell_states`](@ref)). See [The static model](@ref), [Meshes with hanging nodes](@ref) and
+[Adaptive runs](@ref).
 """
 struct StaticNonlinearModel{A,B,C,D,E,F,G,H} <: ComputationalModel
     res::A
@@ -277,7 +284,9 @@ struct StaticNonlinearModel{A,B,C,D,E,F,G,H} <: ComputationalModel
         tangent_switch=nothing,
         state_updater=nothing,
         physics=nothing,
-        t_end=nothing)
+        t_end=nothing,
+        constraints=nothing,
+        cell_states=nothing)
 
         t_end = _loading_time(physics, t_end)
         ∆U = TrialFESpace(U, dirbc, 0.0)
@@ -291,10 +300,16 @@ struct StaticNonlinearModel{A,B,C,D,E,F,G,H} <: ComputationalModel
         x = get_free_dof_values(xh)
         x⁻ = get_free_dof_values(xh⁻)
         hooks = (injectivity=_injectivity_hook(injectivity), energy=energy, tangent_switch=tangent_switch,
-                 state_updater=state_updater, states=(xh, xh⁻), physics=physics, t_end=t_end)
+                 state_updater=state_updater, states=(xh, xh⁻), physics=physics, t_end=t_end, cell_states=cell_states)
         _res = with_neumann(res(1.0), neumann, 1.0)
         _jac = jac(1.0)
-        bk = as_backend(backend)
+        bk = constrained(as_backend(backend), constraints, U, V)
+        check_constrained_solver(bk, nls)
+        check_skeleton(bk) do
+            v = get_fe_basis(V)
+            e = energy === nothing ? () : (energy(1.0)(xh),)
+            (_res(xh, v), _jac(xh, get_trial_fe_basis(U), v), e...)
+        end
         assem = assembler(bk, assem_U, U, V)
         op = build_operator(bk, _res, _jac, U, V, assem, nothing)
         functionals = Ref{Any}(nothing)
@@ -379,6 +394,15 @@ injectivity_function(::AbstractBackend, inj, U, V, store) =
 get_state(m::StaticNonlinearModel) = FEFunction(get_trial_space(m), m.caches.x)
 get_measure(m::StaticNonlinearModel) = m.res.dΩ
 get_spaces(m::StaticNonlinearModel) = m.spaces
+
+"""
+    get_cell_states(m) -> states
+
+The states at quadrature points declared with `cell_states = …` when `m` was built (`nothing` if none): those that an
+[`AdaptiveModel`](@ref) transfers to the new mesh. For an `AdaptiveModel`, those of its current model.
+"""
+get_cell_states(::ComputationalModel) = nothing
+get_cell_states(m::StaticNonlinearModel) = m.hooks.cell_states
 get_applicators(m::StaticNonlinearModel) = m.applicators
 get_assemblers(m::StaticNonlinearModel) = m.caches.assem
 
@@ -422,11 +446,28 @@ function get_dirichlet_preconditioner(m::StaticNonlinearModel, Λ::Float64, ∆�
     c.projection = dirichlet_projection!(c.backend, A, b, res, jac, uh, ∆U, V, c.assem, c.projection)
     ns = projection_setup!(c.nls_cache, c.x)
     Algebra.solve!(dx, ns, b)
+    fill_slaves!(dx, c.backend, ∆U)         # constrained dofs of the increment, with the increment of the conditions
     return FEFunction(∆U, dx)
 end
 #*******************************************************************************
 #    					 StaticLinearModel
 #*******************************************************************************
+
+"""
+    load_form(lf, V) -> lf or nothing
+
+The load of the linear drivers (both backends): `nothing` without a linear form or when `lf` returns zero
+(`l(v) = 0.0`, no load: the vector is the Dirichlet lift alone), `lf` when it returns integrals; a nonzero number
+is an `ArgumentError`, never ignored.
+"""
+function load_form(lf, V)
+    lf === nothing && return nothing
+    c = lf(get_fe_basis(V))
+    c isa Number || return lf
+    iszero(c) || throw(ArgumentError("HyperFEM: a linear form must return integrals or zero (got $c)"))
+    nothing
+end
+_no_load(v) = DomainContribution()
 
 """
     linear_system(backend, bf, lf, U, V, assem) -> (K, b, op)
@@ -444,7 +485,7 @@ function linear_system(::LazyBackend, bf, lf, U, V, assem)
         b = allocate_in_range(K)
         fill!(b, zero(eltype(b)))
     else
-        op = AffineFEOperator(bf, lf, U, V, assem)
+        op = AffineFEOperator(bf, something(load_form(lf, V), _no_load), U, V, assem)
         K, b = get_matrix(op), get_vector(op)
     end
     K, b, nothing
@@ -464,7 +505,8 @@ function allocate_linear_system(::LazyBackend, bf, lf, U, V, assem)
         K = allocate_matrix(assem, collect_cell_matrix(U, V, bf(u, v)))
         b = allocate_in_range(K)
     else
-        K, b = allocate_matrix_and_vector(assem, collect_cell_matrix_and_vector(U, V, bf(u, v), lf(v), zero(U)))
+        l = something(load_form(lf, V), _no_load)
+        K, b = allocate_matrix_and_vector(assem, collect_cell_matrix_and_vector(U, V, bf(u, v), l(v), zero(U)))
     end
     fill!(b, zero(eltype(b)))
     K, b, nothing
@@ -483,7 +525,8 @@ function linear_system!(::LazyBackend, K, b, bf, lf, U, V, assem, op)
     else
         u = get_trial_fe_basis(U)
         v = get_fe_basis(V)
-        data = collect_cell_matrix_and_vector(U, V, bf(u, v), lf(v), zero(U))
+        l = something(load_form(lf, V), _no_load)
+        data = collect_cell_matrix_and_vector(U, V, bf(u, v), l(v), zero(U))
         assemble_matrix_and_vector!(K, b, assem, data)
     end
     nothing
@@ -498,15 +541,16 @@ the right-hand sides of a [`StaticLinearModel`](@ref) with several linear forms.
 to hand back in the next call.
 """
 function load_vector!(::LazyBackend, b, lf, U, V, assem, op)
-    assemble_vector!(lf, b, assem, V)
+    l = load_form(lf, V)
+    l === nothing ? fill!(b, zero(eltype(b))) : assemble_vector!(l, b, assem, V)
     nothing
 end
 load_vector!(b::AbstractBackend, args...) = Backends.not_available(b, "the linear drivers")
 
 """
-    StaticLinearModel(lf, bf, U, V, dirichlet; assem_U, ls, xh, backend=:lazy)
-    StaticLinearModel(bf, U, V, dirichlet; assem_U, ls, xh, backend=:lazy)
-    StaticLinearModel(lfs::Vector, bf, U0, V0, dirichlet; assem_U, ls, backend=:lazy)
+    StaticLinearModel(lf, bf, U, V, dirichlet; assem_U, ls, xh, backend=:lazy, constraints=nothing)
+    StaticLinearModel(bf, U, V, dirichlet; assem_U, ls, xh, backend=:lazy, constraints=nothing)
+    StaticLinearModel(lfs::Vector, bf, U0, V0, dirichlet; assem_U, ls, backend=:lazy, constraints=nothing)
 
 Linear problem `bf(u, v) = lf(v)`. With a linear form `lf` the system is the matrix and the vector;
 without one (`lf = nothing`) only the matrix (the right-hand side is given to `solve!` or built by
@@ -518,7 +562,8 @@ again only when re-assembled (`Assembly = true`). `HyperFEM.ComputationalModels.
 assembles a model that has not been solved yet (to read `m.caches.K`).
 `backend` selects who assembles (see `linear_system`): `:lazy` (default), `:compiled`
 (HyperFEMKernels extension, `using HyperFEMKernels`) or an [`AbstractBackend`](@ref); `assem_U`
-is a custom Gridap assembler for the lazy backend only (see `assembler`).
+is a custom Gridap assembler for the lazy backend only (see `assembler`); `constraints`: see
+[Meshes with hanging nodes](@ref).
 """
 struct StaticLinearModel{A,B,C,D,E} <: ComputationalModel
     lf::A
@@ -532,11 +577,16 @@ struct StaticLinearModel{A,B,C,D,E} <: ComputationalModel
         assem_U=nothing,
         ls::LinearSolver=LUSolver(),
         xh::Union{Nothing,FEFunction}=nothing,
-        backend=:lazy)
+        backend=:lazy,
+        constraints=nothing)
 
         multi = lf isa AbstractVector
         spaces = multi ? repeat_spaces(length(lf), U0, V0) : (U0, V0)
-        bk = as_backend(backend)
+        bk = constrained(as_backend(backend), constraints, U0, V0)
+        check_skeleton(bk) do
+            v = get_fe_basis(V0)
+            (bf(get_trial_fe_basis(U0), v), (l(v) for l in (multi ? lf : (lf,)) if l isa Function)...)
+        end
         assem = assembler(bk, assem_U, U0, V0)
         K, b, op = allocate_linear_system(bk, bf, multi ? nothing : lf, U0, V0, assem)
         x = multi ? repeated_allocate_in_domain(length(lf), K) :
@@ -549,9 +599,10 @@ struct StaticLinearModel{A,B,C,D,E} <: ComputationalModel
         return new{A,B,C,D,E}(lf, bf, spaces, dirbc, caches)
     end
 
-    function (m::StaticLinearModel)(x::AbstractVector{Float64}; Assembly=false)
+    function (m::StaticLinearModel)(x::AbstractVector; Assembly=false)
         U, V = m.spaces
         c = m.caches
+        no_constraints(c.backend, "the solve of a StaticLinearModel with the matrix alone")
         Assembly ? assemble_stiffness!(m, m.bf, U, V, c.assem) : ensure_assembled!(m)
         c.b .= x
         Algebra.solve!(x, numerical_setup!(c), c.b)
@@ -563,6 +614,7 @@ struct StaticLinearModel{A,B,C,D,E} <: ComputationalModel
         x_ = get_free_dof_values(xh)
         U, V = m.spaces
         c = m.caches
+        no_constraints(c.backend, "the L2 projection of a StaticLinearModel")
         Assembly ? assemble_stiffness!(m, m.bf, U, V, c.assem) : ensure_assembled!(m)
         c.op = load_vector!(c.backend, c.b, (v) -> ∫(xh * v)Measure, U, V, c.assem, c.op)
         Algebra.solve!(x_, numerical_setup!(c), c.b)
@@ -628,6 +680,7 @@ function solve!(m::StaticLinearModel; Assembly=true, post=_NO_POST)
     c = m.caches
     (Assembly || !c.assembled || !c.loaded) && _assemble_system!(m)
     Algebra.solve!(c.x, numerical_setup!(c), c.b)
+    fill_slaves!(c.x, c.backend, U)
     post(1.0)
     vtk_save(post)
 
@@ -636,11 +689,12 @@ end
 
 
 
-function solve!(m::StaticLinearModel, b::Vector{Float64}; Assembly=true, post=_NO_POST)
+function solve!(m::StaticLinearModel, b::AbstractVector; Assembly=true, post=_NO_POST)
 
     reset!(post)
     U, V = m.spaces
     c = m.caches
+    no_constraints(c.backend, "solve!(m::StaticLinearModel, b)")
     Assembly ? assemble_stiffness!(m, m.bf, U, V, c.assem) : ensure_assembled!(m)
     Algebra.solve!(c.x, numerical_setup!(c), b)
     post(1.0)
@@ -661,6 +715,7 @@ function solve!(m::StaticLinearModel{<:AbstractVector}; Assembly=true, post=_NO_
     map(blocks(c.x), m.lf) do xi, li
         c.op = load_vector!(c.backend, c.b, li, U0, V0, c.assem, c.op)
         Algebra.solve!(xi, ns, c.b)
+        fill_slaves!(xi, c.backend, U0; homogeneous=true)   # the right-hand sides have no Dirichlet lift
     end
     post(1.0)
     vtk_save(post)

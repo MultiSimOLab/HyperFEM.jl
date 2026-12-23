@@ -2,7 +2,7 @@
 # every projection only assembles the right-hand side b = ∫ Nᵢ x dΩ, with the backend of the projector.
 
 """
-    L2Projector(dΩ; order=1, mass=:lumped, backend=:lazy)
+    L2Projector(dΩ; order=1, mass=:lumped, backend=:lazy, constraints=nothing)
 
 Projector of fields given at the integration points of `dΩ` (stresses, internal variables, any `CellField`) onto
 the continuous Lagrangian space of order `order` over the triangulation of `dΩ`. It is built once; each projection
@@ -18,14 +18,15 @@ the continuous Lagrangian space of order `order` over the triangulation of `dΩ`
 
 Scalar, vector and tensor fields share the scalar mass. The space has no Dirichlet conditions. With
 `backend = :compiled` the right-hand side is a compiled kernel (`using HyperFEMKernels`). `x` may hold internal
-variables (`CellState`, `KernelState`), provided `dΩ` is the measure of the state.
+variables (`CellState`, `KernelState`), provided `dΩ` is the measure of the state. On a mesh with hanging nodes,
+`constraints = hanging_constraints(forest)` makes the projected field continuous (the projection on the conforming space).
 
 ```julia
 proj = L2Projector(dΩ)                          # once
 σh = L2_projection(σ ∘ (F∘∇(uh)'), proj)       # each step
 ```
 """
-struct L2Projector{B<:AbstractBackend,S,M}
+struct L2Projector{B<:AbstractBackend,S,M,C}
   dΩ::Measure
   order::Int
   space::S               # scalar continuous space of the nodes
@@ -33,9 +34,10 @@ struct L2Projector{B<:AbstractBackend,S,M}
   M::M                   # lumped weights (Vector) or factorisation of the consistent mass
   backend::B
   caches::Dict{Type,Any}
+  condensation::C        # constraints of the hanging nodes on the scalar space, or nothing
 end
 
-function L2Projector(dΩ::Measure; order::Int=1, mass::Symbol=:lumped, backend=:lazy)
+function L2Projector(dΩ::Measure; order::Int=1, mass::Symbol=:lumped, backend=:lazy, constraints=nothing)
   order ≥ 1 || throw(ArgumentError("HyperFEM: L2Projector: the order must be at least 1 (got $order)"))
   mass in (:lumped, :consistent) ||
     throw(ArgumentError("HyperFEM: L2Projector: mass must be :lumped or :consistent (got :$mass)"))
@@ -44,9 +46,27 @@ function L2Projector(dΩ::Measure; order::Int=1, mass::Symbol=:lumped, backend=:
                         "are not positive for order $order); use mass = :consistent"))
   Ω = _get_triangulation(dΩ)
   Vs = FESpace(Ω, ReferenceFE(lagrangian, Float64, order); conformity=:H1)
-  M = mass === :lumped ? assemble_vector(v -> ∫(v)dΩ, Vs) :
-      cholesky(Symmetric(assemble_matrix((u, v) -> ∫(u * v)Measure(Ω, 2order), Vs, Vs)))   # exact quadrature
-  L2Projector(dΩ, order, Vs, mass, M, as_backend(backend), Dict{Type,Any}())
+  c = constraints_on(constraints, Vs)
+  cnd = c === nothing || _is_empty_constraint(c) ? nothing : Condensation(c, Vs, Vs)
+  if mass === :lumped
+    M = assemble_vector(v -> ∫(v)dΩ, Vs)
+    # the conforming space: the weights of the slaves moved to their masters (Cᵀ m); 1 at the slaves, filled after
+    cnd === nothing || (condense_vector!(M, cnd); M[cnd.slaves] .= 1.0)
+  else
+    A = assemble_matrix((u, v) -> ∫(u * v)Measure(Ω, 2order), Vs, Vs)   # exact quadrature
+    cnd === nothing || (A = condense_matrix!(_with_pattern(A, constrained_pattern(A, cnd)), cnd))
+    M = cholesky(Symmetric(A))
+  end
+  L2Projector(dΩ, order, Vs, mass, M, as_backend(backend), Dict{Type,Any}(), cnd)
+end
+
+# the values of A in the (larger) pattern of K
+function _with_pattern(A::SparseMatrixCSC, K::SparseMatrixCSC)
+  rv, nz = rowvals(A), nonzeros(A)
+  for j in 1:size(A, 2), q in nzrange(A, j)
+    nonzeros(K)[_position(K, rv[q], j)] += nz[q]
+  end
+  K
 end
 
 """
@@ -158,18 +178,20 @@ _ints(d::MultiValue) = d.data
 
 function _project!(vals, P::L2Projector, c::_L2Cache, x)
   lf = v -> ∫(v ⊙ (_flat ∘ x))P.dΩ
-  jf = (u, du, v) -> ∫(du ⊙ v)P.dΩ
-  c.rhs[] = projection_rhs!(P.backend, c.b, lf, jf, c.W, c.rhs[])
+  c.rhs[] = projection_rhs!(P.backend, c.b, lf, c.W, c.rhs[])
   X = c.X
   for g in eachindex(c.b)
     X[c.nodeW[g], c.compW[g]] = c.b[g]
   end
+  cnd = P.condensation
+  cnd === nothing || foreach(j -> condense_vector!(view(X, :, j), cnd), axes(X, 2))
   if P.mass === :lumped
     X ./= P.M
   else
     ldiv!(c.Y, P.M, X)
   end
   Y = c.Y
+  cnd === nothing || foreach(j -> _fill_field!(view(Y, :, j), cnd, eachindex(cnd.slaves), nothing), axes(Y, 2))
   for g in eachindex(vals)
     vals[g] = Y[c.nodeT[g], c.compT[g]]
   end
@@ -177,13 +199,12 @@ function _project!(vals, P::L2Projector, c::_L2Cache, x)
 end
 
 """
-    projection_rhs!(backend, b, lf, jf, W, previous) -> cache
+    projection_rhs!(backend, b, lf, W, previous) -> cache
 
-Right-hand side `b = lf(v)` of an [`L2Projector`](@ref) over the test space `W`; `jf` is its mass form (the compiled
-backend needs it to build its operator, which it never assembles). `previous` is the cache returned by the previous
-call (or `nothing`).
+Right-hand side `b = lf(v)` of an [`L2Projector`](@ref) over the test space `W`. `previous` is the cache returned by
+the previous call (or `nothing`).
 """
-function projection_rhs!(::LazyBackend, b, lf, jf, W, previous)
+function projection_rhs!(::LazyBackend, b, lf, W, previous)
   assem = previous === nothing ? SparseMatrixAssembler(W, W) : previous
   assemble_vector!(lf, b, assem, W)
   assem

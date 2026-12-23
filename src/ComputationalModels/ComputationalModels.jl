@@ -1,7 +1,9 @@
 module ComputationalModels
 using HyperFEM.Backends
+using HyperFEM.Backends: ConstrainedBackend, matrix_free
 using HyperFEM.PhysicalModels
 using HyperFEM.Solvers
+using HyperFEM.Solvers: update_setup!
 
 using Gridap
 using Gridap.Helpers
@@ -69,16 +71,29 @@ export Transfer
 export transfer!
 export transfer_transpose!
 export is_gather
+include("MeshTransfer.jl")
+include("QuadratureTransfer.jl")
+export QuadratureTransfer
 
 include("GridapExtras.jl")
 export evaluate!
 
 include("Drivers.jl")
+include("Constraints.jl")
 include("TimeStepping.jl")
 include("LoadStepping.jl")
 include("StaggeredModel.jl")
 include("TimeSchemes.jl")
 include("TransientModel.jl")
+include("HarmonicModel.jl")
+include("AdaptiveModels.jl")
+export AdaptiveModel
+export MeshAdaptivity
+export get_cell_states
+export HarmonicModel
+export sweep!
+export get_matrix
+export get_vector
 export TransientModel
 export TimeScheme
 export QuasiStatic
@@ -133,6 +148,8 @@ export get_test_space
 include("FieldWriters.jl")
 export FieldWriter
 export write_fields
+export complex_fields
+export level_db
 public FieldNode, plan_field, field_key, node_values!, field_cells, NotFast
 
 include("L2Projectors.jl")

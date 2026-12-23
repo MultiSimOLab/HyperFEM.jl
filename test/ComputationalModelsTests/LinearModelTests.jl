@@ -140,3 +140,138 @@ end
   c = LinearSystemCache(ns, K, b, copy(b), nothing, HyperFEM.Backends.LazyBackend(), nothing)
   @test c.assembled && !c.stale && numerical_setup!(c) === ns
 end
+
+@testset "StaticLinearModel on complex-valued spaces: complex Dirichlet data, both backends" begin
+  # damped plane wave: -Δu - k²u = 0 with u = exp(i k x₁); complex data on one side, a real piecewise one on another
+  geometry = CartesianDiscreteModel((0, 1, 0, 1), (8, 8))
+  labels = get_face_labeling(geometry)
+  add_tag_from_tags!(labels, "left", [1, 3, 7]); add_tag_from_tags!(labels, "right", [2, 4, 8])
+  Ω = Triangulation(geometry); dΩ = Measure(Ω, 4)
+  k = 6.0 - 0.3im
+  g(x) = exp(im * k * x[1])
+  h(x) = x[2] < 0.5 ? 1.0 : 0.0
+  bc = BoundaryConditions(BoundaryCondition("left", g), BoundaryCondition("right", h))
+  V = TestFESpace(Ω, ReferenceFE(lagrangian, Float64, 2), bc; conformity=:H1, vector_type=Vector{ComplexF64})
+  U = TrialFESpace(V, bc, 1.0)
+  a(u, v) = ∫(∇(u) ⋅ ∇(v) - k^2 * (u * v))dΩ
+  l(v) = ∫(0.0 * v)dΩ
+  Vg = TestFESpace(geometry, ReferenceFE(lagrangian, Float64, 2); dirichlet_tags=["left", "right"], vector_type=Vector{ComplexF64})
+  uref = solve(LUSolver(), AffineFEOperator(a, l, TrialFESpace(Vg, [g, h]), Vg))   # Gridap alone
+  for backend in LINEAR_TEST_BACKENDS
+    m = StaticLinearModel(l, a, U, V, bc; backend)
+    uh = FEFunction(U, solve!(m))
+    @test sqrt(sum(∫(abs2 ∘ (uh - uref))dΩ)) < 1e-10
+  end
+end
+
+@testset "HarmonicModel: frequency sweep of a damped wave, both backends" begin
+  # -Δu - k(ω)²u = s(ω): a complex separable load on one side, the travelling wave exp(-i k(ω) x₁) on another
+  geometry = CartesianDiscreteModel((0, 1, 0, 1), (8, 8))
+  labels = get_face_labeling(geometry)
+  add_tag_from_tags!(labels, "left", [1, 3, 7]); add_tag_from_tags!(labels, "right", [2, 4, 8])
+  Ω = Triangulation(geometry); dΩ = Measure(Ω, 4)
+  k(ω) = ω * (1.0 - 0.05im)
+  s(ω) = 0.1im * ω
+  load(ω) = exp(-0.1im * ω)
+  g(x, ω) = exp(-im * k(ω) * x[1])
+  bc = BoundaryConditions(BoundaryCondition("left", 1.0, load), BoundaryCondition("right", NonSeparable(g)))
+  V = TestFESpace(Ω, ReferenceFE(lagrangian, Float64, 2), bc; conformity=:H1, vector_type=Vector{ComplexF64})
+  U = TrialFESpace(V, bc, 1.0)
+  a(ω) = (u, v) -> ∫(∇(u) ⋅ ∇(v) - k(ω)^2 * (u * v))dΩ
+  l(ω) = v -> ∫(s(ω) * v)dΩ
+  Vg = TestFESpace(geometry, ReferenceFE(lagrangian, Float64, 2); dirichlet_tags=["left", "right"],
+                   vector_type=Vector{ComplexF64})
+  for backend in LINEAR_TEST_BACKENDS
+    backend === :compiled && HyperFEMKernels.reset_counters!()
+    m = HarmonicModel(l, a, U, V, bc; backend)
+    for ω in (4.0, 9, 6.5)   # back to a lower frequency, and an integer one
+      solve!(m, ω)
+      Ug = TrialFESpace(Vg, [x -> load(ω), x -> g(x, ω)])
+      uref = solve(LUSolver(), AffineFEOperator(a(ω), l(ω), Ug, Vg))   # Gridap alone
+      @test sqrt(sum(∫(abs2 ∘ (get_state(m) - uref))dΩ)) < 1e-10
+    end
+    if backend === :compiled   # one operator and one pattern for the whole sweep
+      c = HyperFEMKernels.counters()
+      @test c.update_full == 0 && c.patterns_built == 1
+    end
+  end
+end
+
+@testset "sweep! of a HarmonicModel: one record per frequency, NaN where there is no solution" begin
+  geometry = CartesianDiscreteModel((0, 1, 0, 1), (4, 4))
+  Ω = Triangulation(geometry); dΩ = Measure(Ω, 4)
+  c(ω) = ω^2 * (1.0 - 0.05im) - 0.1im / ω                     # matrix not finite at ω = 0
+  s(ω) = 1 / (ω - 3) + 0im                                     # load not finite at ω = 3
+  bc = BoundaryConditions(BoundaryCondition("boundary", 1.0, ω -> exp(-0.1im * ω)))
+  V = TestFESpace(Ω, ReferenceFE(lagrangian, Float64, 2), bc; conformity=:H1, vector_type=Vector{ComplexF64})
+  U = TrialFESpace(V, bc, 1.0)
+  a(ω) = (u, v) -> ∫(∇(u) ⋅ ∇(v) - c(ω) * (u * v))dΩ
+  l(ω) = v -> ∫(s(ω) * v)dΩ
+  energy(m) = sum(∫(abs2 ∘ get_state(m))dΩ)
+  for backend in LINEAR_TEST_BACKENDS
+    m = HarmonicModel(l, a, U, V, bc; backend)
+    post = PostProcessor(p -> (; e=energy(m)), m)
+    @test_logs (:warn,) (:warn,) sweep!(m, (0.0, 2.0, 3.0, 4.0); post)    # fails at the first frequency too
+    h = get_history(post)
+    ref = HarmonicModel(l, a, U, V, bc; backend)                   # the same frequencies one by one
+    e = [(solve!(ref, ω); energy(ref)) for ω in (2.0, 4.0)]
+    @test h.time == [0.0, 2.0, 3.0, 4.0] && all(isnan, h.e[[1, 3]]) && h.e[[2, 4]] ≈ e
+  end
+end
+
+@testset "Complex Dirichlet values with a form that takes the adjoint of the trial gradient, both backends" begin
+  # `∇(u)'` conjugates a complex field: the Dirichlet lift must still be linear in the values (as Gridap's)
+  geometry = CartesianDiscreteModel((0, 1, 0, 1), (4, 4))
+  labels = get_face_labeling(geometry); add_tag_from_tags!(labels, "left", [1, 3, 7])
+  Ω = Triangulation(geometry); dΩ = Measure(Ω, 2)
+  load(ω) = exp(-0.1im * ω)
+  bc = BoundaryConditions(BoundaryCondition("left", VectorValue(1.0e-3, 2.0e-3), load))
+  reffe = ReferenceFE(lagrangian, VectorValue{2,Float64}, 1)
+  V = TestFESpace(Ω, reffe, bc; conformity=:H1, vector_type=Vector{ComplexF64})
+  U = TrialFESpace(V, bc, 1.0)
+  a(ω) = (u, v) -> ∫(∇(v)' ⊙ ∇(u)' + (1.0 + 0.1im) * (tr(∇(u)) * tr(∇(v))) - ω^2 * (u ⋅ v))dΩ
+  l(ω) = v -> ∫(VectorValue(0.0, 1.0) ⋅ v)dΩ
+  Vg = TestFESpace(geometry, reffe; dirichlet_tags="left", vector_type=Vector{ComplexF64})
+  ω = 2.0
+  Ug = TrialFESpace(Vg, x -> VectorValue(1.0e-3, 2.0e-3) * load(ω))
+  uref = solve(LUSolver(), AffineFEOperator(a(ω), l(ω), Ug, Vg))   # Gridap alone
+  for backend in LINEAR_TEST_BACKENDS
+    m = HarmonicModel(l, a, U, V, bc; backend)
+    solve!(m, ω)
+    @test sqrt(abs(sum(∫((e -> e ⋅ conj(e)) ∘ (get_state(m) - uref))dΩ))) < 1e-12 * norm(get_free_dof_values(uref))
+    @test all(d -> d ≈ 1.0e-3 * load(ω) || d ≈ 2.0e-3 * load(ω), get_dirichlet_dof_values(U))
+  end
+end
+
+@testset "A linear form returning zero is no load (Dirichlet lift only), a nonzero number an error, both backends" begin
+  p = linear_test_problem()
+  l0(v) = 0.0
+  xref = get_free_dof_values(solve(LUSolver(), AffineFEOperator(p.a, v -> ∫(0.0 * v)p.dΩ, p.U, p.V)))
+  x1 = assemble_matrix(p.a, p.U, p.V) \ assemble_vector(p.l, p.V)   # several linear forms: no Dirichlet lift
+  for backend in LINEAR_TEST_BACKENDS
+    @test solve!(StaticLinearModel(l0, p.a, p.U, p.V, p.bc; backend)) ≈ xref
+    y1, y0 = HyperFEM.ComputationalModels.blocks(solve!(StaticLinearModel([p.l, l0], p.a, p.U, p.V, p.bc; backend)))
+    @test y1 ≈ x1 && iszero(y0)
+    @test_throws ArgumentError solve!(StaticLinearModel(v -> 1.0, p.a, p.U, p.V, p.bc; backend))
+  end
+end
+
+@testset "HarmonicModel: another load with the factorisation of the last frequency" begin
+  geometry = CartesianDiscreteModel((0, 1, 0, 1), (4, 4))
+  Ω = Triangulation(geometry); dΩ = Measure(Ω, 4)
+  bc = BoundaryConditions(BoundaryCondition("boundary", 1.0, ω -> exp(-0.1im * ω)))
+  V = TestFESpace(Ω, ReferenceFE(lagrangian, Float64, 2), bc; conformity=:H1, vector_type=Vector{ComplexF64})
+  U = TrialFESpace(V, bc, 1.0)
+  a(ω) = (u, v) -> ∫(∇(u) ⋅ ∇(v) - ω^2 * (1.0 - 0.05im) * (u * v))dΩ
+  l1(ω) = v -> ∫(1.0 * v)dΩ
+  l2(ω) = v -> ∫((x -> x[1] * ω) * v)dΩ
+  for backend in LINEAR_TEST_BACKENDS
+    ls = CountingLinearSolver(0, 0)
+    m = HarmonicModel(l1, a, U, V, bc; backend, ls)
+    solve!(m, 3.0)
+    lift = get_vector(m) - assemble_vector(l1(3.0), V)
+    x2 = solve!(similar(m.x), m, assemble_vector(l2(3.0), V) + lift)
+    @test (ls.setups, ls.updates) == (1, 0)                         # one factorisation for both loads
+    @test x2 ≈ solve!(HarmonicModel(l2, a, U, V, bc; backend), 3.0)
+  end
+end

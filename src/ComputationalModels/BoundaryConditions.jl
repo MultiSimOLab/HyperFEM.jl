@@ -61,7 +61,7 @@ end
 (p::NonSeparable)(Λ, τ) = x -> _to_number(p.f(x, Λ))
 
 """
-    Coupling(g; match=:auto, tol=1e-10)
+    Coupling(g; match=:auto, tol=1e-10, constraints=nothing)
 
 The state of another problem prescribed on a boundary: `g(τ)` returns a field (`FEFunction`, `CellField`,
 `Interpolable`) or a function of `x`, evaluated at the stage parameter `τ` of the solver, the same one
@@ -69,15 +69,17 @@ The state of another problem prescribed on a boundary: `g(τ)` returns a field (
 stage of the other field, `τ -> uh⁻ + (uh⁺ - uh⁻) * τ` or [`StageBlend`](@ref)`(uh⁻, uh⁺)`. The field may live
 on another mesh, on the volume next to the boundary or only on the faces of the tag (an `FESpace` on an
 interface): the nodes of the tag are located in the mesh of the field once (see [`PointLocation`](@ref) for
-`match` and `tol`) and no point search is done afterwards. See [`Prescription`](@ref).
+`match`, `tol` and `constraints`, those of the field's space on a mesh with hanging nodes) and no point search is
+done afterwards. See [`Prescription`](@ref).
 """
-struct Coupling{G} <: Prescription
+struct Coupling{G,C} <: Prescription
     g::G
     match::Symbol
     tol::Float64
+    constraints::C
 end
 
-Coupling(g; match::Symbol=:auto, tol::Real=1e-10) = Coupling(g, match, Float64(tol))
+Coupling(g; match::Symbol=:auto, tol::Real=1e-10, constraints=nothing) = Coupling(g, match, Float64(tol), constraints)
 
 (p::Coupling)(Λ, τ) = p.g(τ)
 

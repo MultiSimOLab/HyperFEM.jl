@@ -57,9 +57,24 @@ with a warning the first time: correct for continuous fields, an average of the 
 discontinuous ones. To write it exactly, project it first; internal variables (`CellState`, `KernelState`) must be
 projected too.
 
+## Complex-valued fields
+
+The solutions of harmonic problems live on complex-valued spaces. A complex field is written by parts, which keep
+the fast path:
+
+```julia
+write_fields(w, ω, complex_fields("p", ph)..., "SPL" => level_db(ph, 1e-6), complex_fields("u", uh)...)
+```
+
+`complex_fields(name, f)` gives `name_re`, `name_im`, `name_abs` (the modulus; the norm for vectors and tensors)
+and, for scalars, `name_phase` (radians); `level_db(f, reference)` is the level in decibels of the peak amplitudes
+`f` relative to the root-mean-square value `reference` (20 µPa in air, 1 µPa in water), `-Inf` where `f` vanishes.
+The amplitudes are peak values and the phase follows the time convention ``e^{+i\omega t}`` of the harmonic
+problems. A complex field written as it is throws an error that names `complex_fields`.
+
 ## Projecting fields
 
-`L2Projector(dΩ; order=1, mass=:lumped, backend=:lazy)` projects a field known at the integration points of `dΩ`
+`L2Projector(dΩ; order=1, mass=:lumped, backend=:lazy, constraints=nothing)` projects a field known at the integration points of `dΩ`
 (a stress, an internal variable) onto the continuous space of order `order`. The mass is assembled once; each
 `L2_projection(x, proj)` (or `L2_projection!(xh, x, proj)`) only integrates `x` against the shape functions, with the
 backend given (`:compiled` with HyperFEMKernels loaded).
@@ -72,6 +87,8 @@ backend given (`:compiled` with HyperFEMKernels loaded).
 
 `interpolate_L2_field(x, dΩ)` does the same in one call (lumped for order 1, consistent for higher orders) and builds
 the projector each time; `L2_projection(x, V, dΩ)` projects onto any space `V`, assembling its mass each time.
+On a mesh with hanging nodes, `constraints = hanging_constraints(forest)` projects onto the conforming space (a
+continuous field), in both functions.
 
 Measured per step with this writer (in HyperShape, issue #257; the same figures within 20 % here) on an Apple M5
 Max (Julia 1.13, 4 threads), three fields (P0, projected P1, P1 vector):
@@ -99,8 +116,8 @@ Max (Julia 1.13, 4 threads), three fields (P0, projected P1, P1 vector):
 
 ## Several meshes, own writers and own files
 
-Each `name` is written on one triangulation; fields on another one take another name, and both are parts of the
-same time in the `.pvd`:
+Each `name` is written on one triangulation (built again at every step on the same cells is fine); fields on another
+one take another name, and both are parts of the same time in the `.pvd`:
 
 ```julia
 write_step(post, Ωs, "u" => uh; name="solid")
@@ -138,3 +155,13 @@ solve!(staggered_model; stepping, kargsolve, post)
 
 The post-processors of the inner models run in every pass, also in the passes of a rejected step: they are not
 the place for output per step.
+
+## Output of adaptive runs
+
+In a run of an [`AdaptiveModel`](@ref) the mesh changes between steps. Build the post-processor once, on the adaptive
+model, and read the mesh of the step from the state: `uh = get_state(post)`, `Ω = get_triangulation(uh)`. At a mesh
+change the writers of the old mesh are closed and `write_step` opens them on the new one, so every step is written
+on its own mesh, in one collection, with the history and the step numbers continuous. Measures of the callback are
+built from `Ω` at every written step (cheap). VTKHDF (one file, one mesh) is not available in an adaptive run. For a
+staggered model `get_state(post)` is the tuple of the states; the post-processors of the inner models (in `kargsolve`)
+would stay on the first mesh. See [Adaptive runs](@ref).

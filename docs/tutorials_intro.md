@@ -22,6 +22,6 @@ pkg> instantiate
 
 ## Tutorials
 
-New users should start with the short tutorials, in order; the validation examples solve larger problems in full,
-from basic PDEs to complex multiphysics problems, linear solvers and dynamics. The lists below are generated from
-the tutorials repository when this documentation is built.
+Short scripts to learn HyperFEM, in order: the problem, the theory it needs and a simple implementation, from
+basic PDEs to multiphysics problems, linear solvers and dynamics. The list below is generated from the tutorials
+repository when this documentation is built.
