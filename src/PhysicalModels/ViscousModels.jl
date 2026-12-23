@@ -60,6 +60,8 @@ function Dissipation(obj::ViscousIncompressible)
   D(F, Fn, A) = ViscousDissipation(obj, Se, ∂Se∂Ce, F, Fn, A)
 end
 
+shear_modulus(obj::ViscousIncompressible) = shear_modulus(obj.elasto)
+
 struct NVisco{N,B<:NTuple{N,Visco}} <: Visco
   branches::B
 end
@@ -201,6 +203,55 @@ function Dissipation(obj::GeneralizedMaxwell{<:AnisoElastic})
   Dvis = Dissipation(obj.branches)
   D(F, n, Fn, A::Vararg{Any,N}) where N = Dvis(F, Fn, A...)
 end
+
+
+# ======================
+# Linear viscoelasticity
+# ======================
+
+"""
+    storage_modulus(model, ω)
+
+Shear storage modulus of small oscillations about the reference configuration, with `ω` the angular frequency
+[rad/s] (`ω = 2πf`). With `μₑ`, `μᵢ` the [`shear_modulus`](@ref) of the long-term model and of the branches,
+
+```math
+G'(\\omega) = \\mu_e + \\sum_i \\mu_i \\frac{(\\omega\\tau_i)^2}{1 + (\\omega\\tau_i)^2}
+```
+
+An elastic model or a single viscous branch returns its term of the sum. See also [`loss_modulus`](@ref).
+"""
+storage_modulus(obj::IsoElastic, ω) = shear_modulus(obj)
+
+function storage_modulus(obj::Visco, ω)
+  ωτ = ω * obj.τ
+  shear_modulus(obj) * ωτ^2 / (1 + ωτ^2)
+end
+
+storage_modulus(obj::NVisco, ω) = sum(b -> storage_modulus(b, ω), obj.branches; init=0.0)
+
+storage_modulus(obj::GeneralizedMaxwell, ω) = storage_modulus(obj.longterm, ω) + storage_modulus(obj.branches, ω)
+
+"""
+    loss_modulus(model, ω)
+
+Shear loss modulus of small oscillations about the reference configuration, with `ω` the angular frequency [rad/s].
+The notation is that of [`storage_modulus`](@ref); the elastic models do not contribute.
+
+```math
+G''(\\omega) = \\sum_i \\mu_i \\frac{\\omega\\tau_i}{1 + (\\omega\\tau_i)^2}
+```
+"""
+loss_modulus(obj::IsoElastic, ω) = 0.0
+
+function loss_modulus(obj::Visco, ω)
+  ωτ = ω * obj.τ
+  shear_modulus(obj) * ωτ / (1 + ωτ^2)
+end
+
+loss_modulus(obj::NVisco, ω) = sum(b -> loss_modulus(b, ω), obj.branches; init=0.0)
+
+loss_modulus(obj::GeneralizedMaxwell, ω) = loss_modulus(obj.longterm, ω) + loss_modulus(obj.branches, ω)
 
 
 # =====================
@@ -437,7 +488,7 @@ function ViscousTangentOperator(obj::ViscousIncompressible,
   DCe_DC = ∂Ce_∂C(obj, γα, ∂Se∂Ce_, invUvn, Ce, Ce_trial, λα, F)
   DCe_DC_Uvfixed = ∂Ce_∂C_Uvfixed(invUv)
   DCe_DinvUv = ∂Ce_∂invUv(C, invUv)
-  DinvUv_DC = FourthOrderTensorValue(Tuple(inv(flat_smatrix(DCe_DinvUv)))) ⋅² (DCe_DC - DCe_DC_Uvfixed)
+  DinvUv_DC = inv(DCe_DinvUv) ⋅² (DCe_DC - DCe_DC_Uvfixed)
   DCDF = F' ⊗ᵢₖʲˡ I3D + I3D ⊗ᵢₗʲᵏ F'
   #------------------------------------------
   # 0.5*δC_{Uvfixed}:DSe[ΔC]
@@ -634,7 +685,7 @@ function ViscousDissipation(obj::ViscousIncompressible,
   Ge = cof(Ce)
   ∂Se∂Ce = ∂Se∂Ce_(Ce)
   α = 1.e3abs(tr(flat_tensor(∂Se∂Ce)))  # Ensure invertibility of the elasticity tensor.
-  invCCe = FourthOrderTensorValue(Tuple(inv(flat_smatrix(2*∂Se∂Ce + α*Ge⊗Ge))))
+  invCCe = inv(2*∂Se∂Ce + α*Ge⊗Ge)
   ∂Se = -1/τ * (Se - λα*Ge)
   Dvis = -Se ⊙ (invCCe ⋅² ∂Se)
   Dvis

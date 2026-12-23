@@ -122,6 +122,9 @@ end
 
 @publish PhysicalModels SecondPiola
 @publish PhysicalModels Dissipation
+@publish PhysicalModels shear_modulus
+@publish PhysicalModels storage_modulus
+@publish PhysicalModels loss_modulus
 
 @publish PhysicalModels CellState      # reexport form Gridap
 @publish PhysicalModels update_state!  # reexport from Gridap

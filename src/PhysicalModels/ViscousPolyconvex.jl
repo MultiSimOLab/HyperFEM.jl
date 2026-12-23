@@ -55,6 +55,8 @@ function Dissipation(obj::ViscousPolyconvex)
   D(F, Fn, A) = dissipation(obj, F, Fn, A)
 end
 
+shear_modulus(obj::ViscousPolyconvex) = obj.μ
+
 # --- Underlying neo-Hookean model in terms of viscous distortional invariants ---
 
 @inline function Ψv(obj::ViscousPolyconvex, C, invCv)

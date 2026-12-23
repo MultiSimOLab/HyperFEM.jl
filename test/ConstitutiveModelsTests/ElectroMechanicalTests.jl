@@ -113,7 +113,7 @@ end
   @test norm(D.∂Ψ∂E(Fh, Eh, Fh, Gh)) == 1.2365693126167825
   @test norm(∂Ψuu(Fh, Eh)) == 208.40589433833898
   @test norm(D.∂Ψ∂EE(Fh, Eh, Fh, Gh)) == 3.8963298254031042
-  @test norm(D.∂Ψ∂EF(Fh, Eh, Fh, Gh)) == 5.910650247536949
+  @test norm(D.∂Ψ∂EF(Fh, Eh, Fh, Gh)) == 5.910650247536948
 end
 
 
