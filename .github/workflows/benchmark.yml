@@ -3,11 +3,11 @@
 name: Benchmark
 
 on:
-  pull_request_target:
+  pull_request:
     branches: [ main ]
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref }}  # pull_request_target sets github.ref to the base branch (e.g., refs/heads/main)
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
